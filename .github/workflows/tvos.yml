@@ -1,0 +1,205 @@
+# Builds the Apple TV app (docs/building-tvos.md) on a GitHub-hosted Mac.
+#
+# Game data never enters the repository. It is uploaded once, AES-256 encrypted, as the assets of
+# the release tagged `game-data` (Launcher/tvos/encrypt-game-data.sh), and decrypted here with the
+# MKW_DATA_KEY repository secret. The finished, ad-hoc signed WiiCompiled.ipa contains the game,
+# so it is encrypted with the same key before it is published as the release `tvos-<run number>`;
+# Launcher/tvos/fetch-ipa.sh downloads and decrypts it on your own machine for atvloadly.
+name: tvOS build
+run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }}${{ inputs.translated_slp && ', translated SLP' || '' }}${{ inputs.thin_lto && ', ThinLTO' || '' }}${{ inputs.pgo && inputs.pgo != 'off' && format(', PGO {0}', inputs.pgo) || '' }}${{ inputs.pgo == 'use' && inputs.pgo_profiles && inputs.pgo_profiles != '*.profraw' && format(' {0}', inputs.pgo_profiles) || '' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      cpu:
+        description: Oldest Apple TV the build must run on
+        type: choice
+        default: apple-a8
+        options:
+          - apple-a8    # Apple TV HD and every Apple TV 4K
+          - apple-a10   # Apple TV 4K (1st generation) and later
+          - apple-a12   # Apple TV 4K (2nd generation) and later
+          - apple-a15   # Apple TV 4K (3rd generation)
+      game_data:
+        description: Put the game files inside the app, or leave them out (copied once into the app's data folder, so updates stay small)
+        type: choice
+        default: bundled
+        options:
+          - bundled
+          - separate
+      translated_slp:
+        description: Experimental - compile the translated game code with SLP vectorization (docs/building-tvos.md)
+        type: boolean
+        default: false
+      thin_lto:
+        description: Experimental - optimize the game code and runtime across files with ThinLTO (docs/building-tvos.md)
+        type: boolean
+        default: false
+      pgo:
+        description: Profile-guided optimization - generate (a build that counts which code runs) or use (optimize with the .profraw files on the pgo-data release)
+        type: choice
+        default: 'off'
+        options:
+          - 'off'
+          - generate
+          - use
+      pgo_profiles:
+        description: With pgo use - which .profraw files on the pgo-data release to merge (a gh release download pattern, e.g. 'pgo-188*.profraw')
+        type: string
+        default: '*.profraw'
+
+permissions:
+  contents: write   # download game-data assets, publish the encrypted IPA release
+
+concurrency:
+  group: tvos-build
+  cancel-in-progress: false
+
+jobs:
+  tvos:
+    runs-on: macos-15
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MKW_DATA_KEY: ${{ secrets.MKW_DATA_KEY }}
+    steps:
+      - name: Check the data key secret
+        run: |
+          if [ -z "$MKW_DATA_KEY" ]; then
+            echo "::error::The MKW_DATA_KEY repository secret is missing (see docs/building-tvos.md)."
+            exit 1
+          fi
+
+      - name: Free disk space
+        run: |
+          df -h /
+          selected=$(dirname "$(dirname "$(xcode-select -p)")")
+          echo "Selected Xcode: $selected"
+          # Other Xcode versions, simulator runtimes and the Android SDK are unused by a device build.
+          for xcode in /Applications/Xcode*.app; do
+            [ "$xcode" = "$selected" ] || sudo rm -rf "$xcode"
+          done
+          xcrun simctl runtime delete all >/dev/null 2>&1 || true
+          sudo rm -rf "${ANDROID_HOME:-/nonexistent}" "$HOME/Library/Android" /usr/local/share/android-sdk || true
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Apply the aurora tvOS patch
+        run: git -C aurora-main apply --verbose ../tvos-port-patches/aurora-tvos.patch
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Tools
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          echo "OPENSSL=$(brew --prefix openssl@3)/bin/openssl" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk appletvos --show-sdk-path
+          cmake --version | head -n 1
+          ninja --version
+          dotnet --list-sdks
+          sysctl -n hw.ncpu hw.memsize
+
+      - name: Restore the game data
+        run: |
+          mkdir -p "$RUNNER_TEMP/game" Assets
+          gh release download game-data --dir "$RUNNER_TEMP/game" --pattern 'mkw-data.tar.enc.part-*'
+          cat "$RUNNER_TEMP"/game/mkw-data.tar.enc.part-* \
+            | "$OPENSSL" enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:MKW_DATA_KEY \
+            | tar -xf - -C Assets
+          rm -rf "$RUNNER_TEMP/game"
+          cp Assets/DATA/sys/main.dol Assets/main.dol
+          cp Assets/DATA/files/rel/StaticR.rel Assets/StaticR.rel
+          shasum -a 256 Assets/main.dol Assets/StaticR.rel
+          du -sh Assets/DATA
+          df -h /
+
+      - name: Show the profile toolchain
+        if: inputs.pgo == 'generate' || inputs.pgo == 'use'
+        run: |
+          # .profraw files are only guaranteed to merge with the llvm-profdata of the clang that
+          # recorded them: the generate and use builds must show the same versions here.
+          xcodebuild -version
+          xcrun clang --version | head -1
+          xcrun llvm-profdata --version | head -2
+
+      - name: Merge the PGO profile
+        if: inputs.pgo == 'use'
+        env:
+          PGO_PROFILES: ${{ inputs.pgo_profiles || '*.profraw' }}
+        run: |
+          # Counter files from a --pgo-generate build's races, uploaded to the pgo-data release;
+          # pgo_profiles picks a subset (gh fails the step when the pattern matches nothing).
+          mkdir -p "$RUNNER_TEMP/pgo"
+          gh release download pgo-data --dir "$RUNNER_TEMP/pgo" --pattern "$PGO_PROFILES"
+          ls -l "$RUNNER_TEMP/pgo"
+          xcrun llvm-profdata merge -o "$RUNNER_TEMP/pgo.profdata" "$RUNNER_TEMP"/pgo/*.profraw
+          xcrun llvm-profdata show "$RUNNER_TEMP/pgo.profdata" | tee "$RUNNER_TEMP/pgo-summary.txt" | tail -5
+          # A profile that covers almost nothing (an empty recording, the wrong files) would build an
+          # IPA labelled PGO without its benefit: count only functions that ran (a sparse merge drops
+          # the all-zero ones); the build itself uses the full profile.
+          xcrun llvm-profdata merge --sparse -o "$RUNNER_TEMP/pgo-ran.profdata" "$RUNNER_TEMP"/pgo/*.profraw
+          functions=$(xcrun llvm-profdata show "$RUNNER_TEMP/pgo-ran.profdata" | sed -n 's/^Total functions: *//p')
+          echo "functions that ran while recording: ${functions:-none}"
+          if [ "${functions:-0}" -lt 1000 ]; then
+            echo "::error::Only ${functions:-0} functions ran in the PGO recording; record it again with a --pgo-generate build."
+            exit 1
+          fi
+
+      - name: Build WiiCompiled for tvOS
+        run: |
+          pgo=()
+          case "${{ inputs.pgo }}" in
+            generate) pgo=(--pgo-generate) ;;
+            use) pgo=(--pgo-use "$RUNNER_TEMP/pgo.profdata") ;;
+          esac
+          bash Launcher/tvos/build-tvos.command \
+            --output-dir "$RUNNER_TEMP/out" \
+            --cpu "${{ inputs.cpu }}" \
+            --adhoc-sign \
+            --setup-version "0.9.${{ github.run_number }}" \
+            --ipa ${{ inputs.game_data == 'separate' && '--no-bundle-data' || '' }} \
+            ${{ inputs.translated_slp && '--translated-slp' || '' }} \
+            ${{ inputs.thin_lto && '--thin-lto' || '' }} \
+            "${pgo[@]}"
+          df -h /
+
+      - name: Publish the encrypted IPA
+        id: publish
+        run: |
+          set -o pipefail  # an OpenSSL failure must not hide behind split
+          out="$RUNNER_TEMP/out"
+          # The app copy is no longer needed and holds another copy of the game data.
+          rm -rf "$out/WiiCompiled.app"
+          "$OPENSSL" enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -salt -pass env:MKW_DATA_KEY \
+            -in "$out/WiiCompiled.ipa" \
+            | split -b 1900m - "$out/WiiCompiled.ipa.enc.part-"
+          rm -f "$out/WiiCompiled.ipa"
+          ls -l "$out"
+          tag="tvos-${{ github.run_number }}"
+          # The job token may not create a new tag on a commit whose workflow files differ from the
+          # default branch (run 71: "HTTP 403: Resource not accessible by integration"). Pushing the
+          # tag tvos-<run number> at the build's commit beforehand avoids that; if the release still
+          # fails, the encrypted parts are kept as a run artifact (next step).
+          if ! gh release create "$tag" "$out"/WiiCompiled.ipa.enc.part-* \
+            --target "${{ github.sha }}" \
+            --title "WiiCompiled tvOS build ${{ github.run_number }} (${{ inputs.cpu }}, game data ${{ inputs.game_data || 'bundled' }})" \
+            --notes "Encrypted WiiCompiled.ipa (built for ${{ inputs.cpu }}). Download and decrypt with: bash Launcher/tvos/fetch-ipa.sh KEY_FILE OUT_DIR $tag"; then
+            echo "::warning::Could not publish release $tag; the encrypted IPA is attached to this run instead."
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Keep the encrypted IPA with the run
+        if: steps.publish.outputs.fallback == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiiCompiled-ipa-enc-${{ github.run_number }}
+          path: ${{ runner.temp }}/out/WiiCompiled.ipa.enc.part-*
+          retention-days: 5
+          if-no-files-found: error
