@@ -198,8 +198,13 @@ constexpr std::array<std::string_view, 3> kDisplayModeConfigNames = {
 };
 
 uint64_t g_presentedFrame = 0;
+#if defined(WIICOMP_GAME_NSMBW)
+std::atomic_bool g_strapInputAccepted = true;  // NSMBW has no MKW strap scene; see the reset below
+std::atomic_uint64_t g_startupDismissFrame = 0;
+#else
 std::atomic_bool g_strapInputAccepted = false;
 std::atomic_uint64_t g_startupDismissFrame = UINT64_MAX;
+#endif
 constexpr uint64_t kStrapTransitionCoverFrames = 60;
 std::atomic_bool g_bootShadersReady = false;
 bool g_bootShaderNotice = false;
@@ -1753,8 +1758,15 @@ void InitializeRuntimeSettings() noexcept {
     g_displayMode = static_cast<int>(aurora_get_display_mode());
     aurora_set_disable_copy_filter(g_disableCopyFilter);
     aurora_set_skip_unready_pipelines(g_skipUnreadyPipelines);
+#if defined(WIICOMP_GAME_NSMBW)
+    // The startup screen waits for MKW's wrist-strap scene (StrapScene::CheckInput, MKW 0x800077C8),
+    // which NSMBW does not have: only the boot shader queue gates it here.
+    g_strapInputAccepted.store(true, std::memory_order_relaxed);
+    g_startupDismissFrame.store(0, std::memory_order_relaxed);
+#else
     g_strapInputAccepted.store(false, std::memory_order_relaxed);
     g_startupDismissFrame.store(UINT64_MAX, std::memory_order_relaxed);
+#endif
     g_bootShadersReady.store(false, std::memory_order_relaxed);
     g_bootShaderNotice = false;
     g_bootShaderWaitStart = {};

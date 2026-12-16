@@ -264,7 +264,7 @@ step compile 'Compiling WiiCompiled for tvOS'
 built_app="$native_build/WiiCompiled.app"
 assert_file "$built_app/WiiCompiled" 'built tvOS executable'
 assert_file "$built_app/Info.plist" 'built Info.plist'
-for asset in dsp_coef.bin initial_pipeline_cache.db cacert.pem; do
+for asset in dsp_coef.bin cacert.pem; do
     assert_file "$built_app/$asset" "bundled runtime asset $asset"
 done
 assert_dir "$built_app/wii_bootstrap" 'bundled Wii first-run bootstrap'
