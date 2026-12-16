@@ -7,7 +7,10 @@
 #include "memory.h"
 #include "ppc_runtime.h"
 #include "runtime_log.h"
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
+#include <vector>
 
 // fn_801D0CF0: reads the disc's BCA with DI command 0xDA (fn_801D2C20, IOS_IoctlAsync on /dev/di)
 // and busy-waits for the callback, then compares 52 bytes of it with a copy in the game. The
@@ -45,5 +48,100 @@ extern "C" uint32_t NSMBW_OSReadROM_801b4310(uint32_t buf, int32_t length, int32
 
 PPC_NATIVE_OVERRIDE(801B4310, NSMBW_OSReadROM_801b4310, uint32_t, (uint32_t buf, int32_t length, int32_t offset),
                     (buf, length, offset));
+
+// ---------------------------------------------------------------------------------------------
+// REL modules. The translation has NSMBW's four RELs pre-linked at fixed addresses (combined DOL,
+// tools/nsmbw/build_inputs.py), but the game loads each .rel itself into a heap block and links it
+// there with OSLink/OSLinkFixed. In this runtime the heap hands out different addresses than the
+// ones the translation assumed (build 12: d_profileNP at 0x80768500, not 0x807685E0), so the
+// prolog the game then called had no translation. The shared Link (0x801B1C30) is replaced: it
+// writes the pre-linked image (snapshotted from the embedded data sections at boot) at the fixed
+// address, which lies inside the game's own block for the file, clears the module's bss and
+// points the header's prolog/epilog/unresolved there. The pre-linked images already hold every
+// inter-module relocation, so the game's own linker never runs.
+namespace {
+struct NsmbwRelModule {
+    uint32_t id;
+    const char* name;
+    uint32_t module;      // header address the translation assumed
+    uint32_t image;       // first section (.text)
+    uint32_t imageEnd;    // module + fixSize
+    uint32_t bss;
+    uint32_t bssSize;
+    uint32_t prolog;
+    uint32_t epilog;
+    uint32_t unresolved;
+    uint32_t fileSize;    // decompressed .rel size: the smallest block the game reads it into
+};
+#include "nsmbw_rel_layout.inc"
+constexpr size_t kNsmbwRelCount = sizeof(kNsmbwRelModules) / sizeof(kNsmbwRelModules[0]);
+std::vector<uint8_t> g_relImages[kNsmbwRelCount];
+constexpr uint32_t kOSModuleListHead = 0x800030C8u;
+constexpr uint32_t kOSModuleListTail = 0x800030CCu;
+}  // namespace
+
+// Called once, right after the embedded data sections are written to guest memory (system_bridge).
+void NsmbwSnapshotRelImages() {
+    for (size_t i = 0; i < kNsmbwRelCount; ++i) {
+        const auto& m = kNsmbwRelModules[i];
+        const uint32_t size = m.imageEnd - m.image;
+        const auto* src = static_cast<const uint8_t*>(Memory::GetPointer(m.image, size));
+        g_relImages[i].assign(src, src + size);
+    }
+    RT_LOG(RT_TAG_RUNTIME) << "[nsmbw] kept the pre-linked images of " << kNsmbwRelCount << " REL modules"
+                           << std::endl;
+}
+
+// fn_801B1C30: Link(module, bss, fixed), shared by OSLink (0x801B1F20) and OSLinkFixed (0x801B1F30).
+extern "C" uint32_t NSMBW_Link_801b1c30(uint32_t module, uint32_t bss, uint32_t fixed) {
+    const uint32_t id = Memory::Read32(module);
+    const NsmbwRelModule* m = nullptr;
+    size_t index = 0;
+    for (; index < kNsmbwRelCount; ++index) {
+        if (kNsmbwRelModules[index].id == id) {
+            m = &kNsmbwRelModules[index];
+            break;
+        }
+    }
+    if (m == nullptr || g_relImages[index].empty()) {
+        RT_LOG(RT_TAG_RUNTIME) << "[nsmbw] ERROR: OSLink of unknown REL module id " << id << " at 0x" << std::hex
+                               << module << std::dec << std::endl;
+        return 0;
+    }
+    const uint32_t blockEnd = module + m->fileSize;
+    const uint32_t needEnd = std::max(m->imageEnd, m->bss + m->bssSize);
+    RT_LOG(RT_TAG_RUNTIME) << "[nsmbw] REL " << m->name << ": the game links it at 0x" << std::hex << module
+                           << " (bss 0x" << bss << (fixed ? ", fixed" : "") << "); translated at 0x" << m->module
+                           << std::dec << std::endl;
+    // The image must lie inside the game's block for the file and above the header fields patched below.
+    if (m->image < module + 0x40u || needEnd > blockEnd) {
+        RT_LOG(RT_TAG_RUNTIME) << "[nsmbw] ERROR: REL " << m->name << " translated range 0x" << std::hex << m->image
+                               << "-0x" << needEnd << " is outside the game's block 0x" << module << "-0x" << blockEnd
+                               << std::dec << "; rebuild with this module's address" << std::endl;
+        return 0;
+    }
+    const auto& img = g_relImages[index];
+    std::memcpy(Memory::GetPointer(m->image, static_cast<uint32_t>(img.size())), img.data(), img.size());
+    if (m->bssSize != 0) {
+        std::memset(Memory::GetPointer(m->bss, m->bssSize), 0, m->bssSize);
+    }
+    Memory::Write32(module + 0x34u, m->prolog);
+    Memory::Write32(module + 0x38u, m->epilog);
+    Memory::Write32(module + 0x3Cu, m->unresolved);
+    // Enqueue it on the OS module list as Link does (head 0x800030C8, tail 0x800030CC; link.next +4, prev +8).
+    const uint32_t tail = Memory::Read32(kOSModuleListTail);
+    if (tail == 0) {
+        Memory::Write32(kOSModuleListHead, module);
+    } else {
+        Memory::Write32(tail + 4u, module);
+    }
+    Memory::Write32(module + 8u, tail);
+    Memory::Write32(module + 4u, 0);
+    Memory::Write32(kOSModuleListTail, module);
+    return 1;
+}
+
+PPC_NATIVE_OVERRIDE(801B1C30, NSMBW_Link_801b1c30, uint32_t, (uint32_t module, uint32_t bss, uint32_t fixed),
+                    (module, bss, fixed));
 
 #endif

@@ -369,6 +369,7 @@ NSMBW_MAP(801ABC0C, 801B6BE0)  // name OS::__DefaultPowerCallback
 NSMBW_MAP(801AE58C, 801B89E0)  // code exit
 NSMBW_MAP(801B0220, 801DB8E0)  // code SCCheckStatus
 NSMBW_MAP(801B1BE4, 801DD1D0)  // code SCGetAspectRatio
+NSMBW_MAP(801B1C30, 801B1C30)  // nsmbw-native 
 NSMBW_MAP(801B1CAC, 801DD2B0)  // code SCGetEuRgb60Mode
 NSMBW_MAP(801B1F00, 801DD530)  // code SCGetBtDpdSensibility
 NSMBW_MAP(801B1F68, 801DD5A0)  // code SCGetWpadMotorMode
