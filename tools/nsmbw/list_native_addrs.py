@@ -9,6 +9,7 @@ pats = [
     re.compile(r"PPC_NATIVE_OVERRIDE(?:_VOID)?\(\s*([0-9A-Fa-f]{8})"),
     re.compile(r"REGISTER_NATIVE_\w+\(\s*0x([0-9A-Fa-f]{8})"),
     re.compile(r"MKW_GADDR(?:_CT)?\(\s*([0-9A-Fa-f]{8})\s*\)"),
+    re.compile(r"MKW_GUEST_(?:FUNC|NEXT)\(\s*([0-9A-Fa-f]{8})\s*\)"),
 ]
 addrs = set()
 for p in list(root.rglob("*.cpp")) + list(root.rglob("*.h")) + list(root.rglob("*.inc")):

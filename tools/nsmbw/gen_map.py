@@ -122,6 +122,34 @@ def data_pairs_from_code(pairs, mk_dol, ns_dol, mk_starts, ns_starts):
     return votes
 
 
+def call_targets(mem, start, end):
+    out = []
+    for i, w in enumerate(mem.words(start, end) or []):
+        if w >> 26 == 18 and w & 1 and not w & 2:  # bl (relative)
+            off = w & 0x3FFFFFC
+            if off & 0x2000000:
+                off -= 0x4000000
+            out.append((start + 4 * i + off) & 0xFFFFFFFF)
+    return out
+
+
+def propagate_calls(pairs, mk_dol, ns_dol, mk_starts, ns_starts):
+    """Two matched functions with the same number of calls call counterparts in the same order.
+    Returns {mkw callee: nsmbw callee} for callees every voting pair agrees on."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from match_functions import Mem, parse_dol
+    mm, nm = Mem(parse_dol(Path(mk_dol).read_bytes())), Mem(parse_dol(Path(ns_dol).read_bytes()))
+    votes = {}
+    for ma, na in pairs:
+        mc = call_targets(mm, *function_bounds(mk_starts, ma))
+        nc = call_targets(nm, *function_bounds(ns_starts, na))
+        if not mc or len(mc) != len(nc):
+            continue
+        for x, y in zip(mc, nc):
+            votes.setdefault(x, set()).add(y)
+    return {x: ys.pop() for x, ys in votes.items() if len(ys) == 1}
+
+
 def place_data(wanted, result, votes, window=0x100):
     """A wanted global with no direct reference takes the delta of the referenced globals around it,
     when the nearest one below and the nearest one above (both within `window`) agree on it."""
@@ -227,6 +255,14 @@ def main():
         result[k] = v
         why[k] = "slot"
     if a.mkw_dol and a.nsmbw_dol:
+        mk_starts0 = sorted(x for x, n in mk.items() if not PSEUDO.search(n))
+        ns_starts0 = sorted(read_map(a.nsmbw_map))
+        known = set(anchors.items()) | {(k, v) for k, v in result.items() if why[k] in ("code", "name", "native-name", "slot")}
+        for x, y in propagate_calls(sorted(known), a.mkw_dol, a.nsmbw_dol, mk_starts0, ns_starts0).items():
+            if x in want and x not in result and y not in result.values():
+                result[x] = y
+                why[x] = "callee"
+    if a.mkw_dol and a.nsmbw_dol:
         mk_starts = sorted(x for x, n in mk.items() if not PSEUDO.search(n))
         ns_starts = sorted(read_map(a.nsmbw_map))
         code_pairs = set(anchors.items()) | {(k, v) for k, v in result.items() if why[k] in ("code", "name", "slot")}
@@ -272,7 +308,7 @@ def main():
     for k in sorted(result):
         lines.append(f"NSMBW_MAP({k:08X}, {result[k]:08X})  // {why[k]} {mk.get(k, '')}")
     Path(a.out).write_text("\n".join(lines) + "\n")
-    counts = {w: sum(1 for x in why.values() if x == w) for w in ("code", "name", "native-name", "slot", "dataref", "near", "data")}
+    counts = {w: sum(1 for x in why.values() if x == w) for w in ("code", "name", "native-name", "slot", "callee", "dataref", "near", "data")}
     print(f"{len(result)}/{len(want)} runtime addresses mapped {counts}; "
           f"{len(want) - len(result)} unmapped", file=sys.stderr)
 
