@@ -6,7 +6,6 @@ NSMBW_MAP(8002001C, 802ECEEC)  // code 0x8002001c
 NSMBW_MAP(800276C0, 80286D50)  // code nw4r::ef::EffectSystem::Draw
 NSMBW_MAP(800847C0, 802B6DC0)  // code nw4r::lyt::detail::DrawQuad
 NSMBW_MAP(80084D20, 802B7320)  // code nw4r::lyt::detail::DrawQuad
-NSMBW_MAP(800AB760, 80282320)  // slot nw4r::snd::detail::Voice::CalcMixParam
 NSMBW_MAP(80123F88, 8019F1F0)  // code AIRegisterDMACallback
 NSMBW_MAP(80123FCC, 8019F240)  // code AIInitDMA
 NSMBW_MAP(80124048, 8019F2C0)  // slot AIStartDMA

@@ -10,3 +10,6 @@
 # The runtime has no PE interrupt; without its native the game's main thread slept forever (build 11
 # thread dump). NSMBW has no GXSetDrawSync (no 0x48 token write anywhere), so that hook stays unmapped.
 8016EAB0 801C4FE0
+
+# "-": never map; NSMBW keeps its own translated code for these.
+800AB760 -   # nw4r::snd::detail::Voice::CalcMixParam native reads MKW's Voice layout; NSMBW's sound task thread crashed in it (build 15)
