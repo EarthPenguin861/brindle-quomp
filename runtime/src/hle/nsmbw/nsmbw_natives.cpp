@@ -125,6 +125,19 @@ extern "C" uint32_t NSMBW_Link_801b1d70(uint32_t module, uint32_t bss, uint32_t 
     if (m->bssSize != 0) {
         std::memset(Memory::GetPointer(m->bss, m->bssSize), 0, m->bssSize);
     }
+    // After OSLinkFixed the game's loader (fn_801606F0) shrinks the block to
+    // align32(header.fixSize) + header.bssSize, reading bssSize from the header only now. The
+    // translated module sits higher in the block than the game's copy (build 13: 0xE0), so its
+    // bss would end past the shrunk block and overwrite the free block the heap puts there (the
+    // next REL load then failed). Grow header.bssSize so the kept block covers the translated end.
+    const uint32_t keep = (Memory::Read32(module + 0x48u) + 0x1Fu) & ~0x1Fu;
+    const uint32_t headerBss = Memory::Read32(module + 0x20u);
+    if (needEnd > module + keep + headerBss) {
+        Memory::Write32(module + 0x20u, needEnd - module - keep);
+        RT_LOG(RT_TAG_RUNTIME) << "[nsmbw] REL " << m->name << ": kept block grown by 0x" << std::hex
+                               << (needEnd - module - keep - headerBss) << std::dec
+                               << " to cover the translated module" << std::endl;
+    }
     Memory::Write32(module + 0x34u, m->prolog);
     Memory::Write32(module + 0x38u, m->epilog);
     Memory::Write32(module + 0x3Cu, m->unresolved);
