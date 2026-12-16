@@ -75,7 +75,7 @@ EOF
 }
 
 workspace="$default_workspace"; output_dir=""; game=""; nodtool=""
-simulator=0; cpu=apple-a8; deployment_target=15.0; bundle_id=local.wiicompiled.tvos
+simulator=0; cpu=apple-a8; deployment_target=15.0; bundle_id=local.nsmbw.tvos
 profile_path=""; sign_identity=""; no_sign=0; adhoc_sign=0; make_ipa=0; install=0; device=""; launch=0
 bundle_data=1
 translated_slp=OFF
@@ -166,7 +166,7 @@ note "tvOS SDK $sdk_version ($sdk), CPU $cpu, minimum tvOS $deployment_target"
 # ---------------------------------------------------------------- game data
 assets="$workspace/Assets"; generated="$workspace/generated"
 functions="$generated/functions"; metadata="$generated/base_translation_output.json"; manifest_dir="$workspace/build/base"
-manifest="$manifest_dir/mkwii_base_manifest.json"; shards="$generated/build_shards"
+manifest="$manifest_dir/nsmbw_base_manifest.json"; shards="$generated/build_shards"
 if (( simulator )); then native_build="$workspace/native-build-tvos-simulator"; else native_build="$workspace/native-build-tvos"; fi
 
 if [[ -n "$game" ]]; then
@@ -174,7 +174,6 @@ if [[ -n "$game" ]]; then
     bash "$launcher_dir/macos/extract-disc.command" --workspace "$workspace" --game "$game" --assets-dir "$assets" --nodtool "$nodtool"
 fi
 assert_file "$assets/main.dol" 'extracted main.dol (pass --game and --nodtool)'
-assert_file "$assets/StaticR.rel" 'extracted StaticR.rel (pass --game and --nodtool)'
 # The app reads the disc's files from inside its own bundle (an Apple TV app has nowhere else to
 # keep them), so the extracted DATA directory is required here, not just main.dol/StaticR.rel.
 assert_file "$assets/DATA/sys/boot.bin" 'extracted DATA/sys/boot.bin (pass --game and --nodtool)'
@@ -211,14 +210,13 @@ else translator_threads=$(( host_cpus < 16 ? host_cpus : 16 )); translated_jobs=
 
 translation_provenance="$generated/translation-provenance.json"
 translation_fingerprint=$(mkw_translation_identity "$workspace" "${translator_bin:-$(dirname "${translator_dll:-}")}" "$script_dir/build-tvos.command")
-if [[ "$(mkw_read_identity "$translation_provenance" TranslationFingerprint)" == "$translation_fingerprint" && -f "$metadata" && -f "$manifest" ]]; then
+if [[ "$(mkw_read_identity "$translation_provenance" TranslationFingerprint)" == "$translation_fingerprint" && -f "$metadata" ]]; then
     step reuse-base-translation 'Reusing the completed base translation'
 else
     rm -f "$translation_provenance"; mkdir -p "$functions" "$manifest_dir"
     step translate-base 'Translating the user-owned base game'
     translator translate-recursive "$entry_point" --project "$project" --outdir "$functions" --output-metadata "$metadata" --production-source-bundle "$generated/base_translation_sources.bin" --no-function-files --prune-stale --threads "$translator_threads"
-    step emit-base-manifest 'Creating the local base translation manifest'
-    translator emit-base-manifest --project "$project" --out "$manifest_dir" --functions-dir "$functions" --translation-output-metadata "$metadata" --region "$region"
+    # No emit-base-manifest: it describes StaticR.rel for MKW mods, and NSMBW has no single REL.
     mkw_write_identity "$translation_provenance" TranslationFingerprint "$translation_fingerprint"
 fi
 step generate-data-init 'Generating local game data initialization'

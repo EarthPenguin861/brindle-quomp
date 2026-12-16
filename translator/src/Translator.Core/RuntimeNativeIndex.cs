@@ -73,6 +73,50 @@ public sealed record RuntimeNativeIndex(
         }).ToArray());
 }
 
+public static class RuntimeNativeIndexMapping
+{
+    /// <summary>
+    /// The index re-keyed through <paramref name="map"/> (another game that shares the SDK, e.g. NSMBW):
+    /// entries whose MKW address has no counterpart are dropped, as are unmapped direct-call targets.
+    /// </summary>
+    public static RuntimeNativeIndex ForAddressMap(this RuntimeNativeIndex index, IReadOnlyDictionary<uint, uint> map,
+        TextWriter? diagnostics = null)
+    {
+        var dropped = index.Registrations.Where(entry => !map.ContainsKey(entry.Address)).ToArray();
+        diagnostics?.WriteLine(
+            $"[translator] Address map: {index.Registrations.Length - dropped.Length} native registration(s) mapped, " +
+            $"{dropped.Length} dropped (no counterpart in this game).");
+        return new RuntimeNativeIndex(
+            index.Registrations.Where(entry => map.ContainsKey(entry.Address))
+                .Select(entry => entry with { Address = map[entry.Address] }).ToArray(),
+            index.VoidStubAbis.Where(entry => map.ContainsKey(entry.Address))
+                .Select(entry => entry with { Address = map[entry.Address] }).ToArray(),
+            index.Effects.Where(entry => map.ContainsKey(entry.Address))
+                .Select(entry => entry with
+                {
+                    Address = map[entry.Address],
+                    Contract = entry.Contract with
+                    {
+                        DirectCallTargets = entry.Contract.DirectCallTargets
+                            .Where(map.ContainsKey).Select(target => map[target]).ToArray()
+                    }
+                }).ToArray());
+    }
+
+    /// <summary>Reads NSMBW_MAP(mkw, other) rows (runtime/include/guest_abi/nsmbw_map.inc).</summary>
+    public static Dictionary<uint, uint> LoadGameMap(string path)
+    {
+        var map = new Dictionary<uint, uint>();
+        foreach (var line in File.ReadLines(path))
+        {
+            var match = Regex.Match(line, @"^\s*NSMBW_MAP\(\s*([0-9A-Fa-f]{8})\s*,\s*([0-9A-Fa-f]{8})\s*\)");
+            if (match.Success)
+                map[Convert.ToUInt32(match.Groups[1].Value, 16)] = Convert.ToUInt32(match.Groups[2].Value, 16);
+        }
+        return map;
+    }
+}
+
 public static class RuntimeNativeIndexBuilder
 {
     public static RuntimeNativeIndex Build(string nativeSourceDirectory)

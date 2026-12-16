@@ -59,6 +59,10 @@ else()
         "WiiCompiled supports 64-bit LLVM-MinGW Clang on Windows, native Linux x86_64/aarch64, or Apple Clang on macOS x86_64/arm64 and tvOS arm64")
 endif()
 
+# This repository builds New Super Mario Bros. Wii: MKW addresses in the runtime go through
+# guest_abi/nsmbw_map.inc (guest_region.h), and unmapped ones are skipped.
+add_compile_definitions(WIICOMP_GAME_NSMBW)
+
 if(MKW_PLATFORM_TVOS)
     # external_audio_tvos.mm talks to AVAudioSession.
     enable_language(OBJCXX)
@@ -69,7 +73,7 @@ if(MKW_PLATFORM_TVOS)
         "How to provide Dawn: auto, vendor (build from source), system (find_package/imported), package (download prebuilt)")
     set(AURORA_SDL3_PROVIDER "vendor" CACHE STRING
         "How to provide SDL3: auto, vendor (build from source), system (find_package/imported), or package (download prebuilt)")
-    set(MKW_TVOS_BUNDLE_IDENTIFIER "local.wiicompiled.tvos" CACHE STRING
+    set(MKW_TVOS_BUNDLE_IDENTIFIER "local.nsmbw.tvos" CACHE STRING
         "CFBundleIdentifier of the tvOS app; must match the provisioning profile used to sign it")
     # Dawn builds protobuf only for Tint's IR binary format (a fuzzing/debugging aid the
     # renderer never uses). Cross-compiled, protobuf also needs a host protoc, so leave it out.

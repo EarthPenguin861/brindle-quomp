@@ -333,6 +333,12 @@ void RegisterBulkTranslatedFunctions(const BulkTranslatedFunctionRecord* records
 }
 
 void TranslatedFunctionRegistry::Register(TranslatedFunctionInfo info) {
+#if defined(WIICOMP_GAME_NSMBW)
+    // An MKW-named native with no NSMBW counterpart translates to address 0: it does not exist here.
+    if (info.address == 0) {
+        return;
+    }
+#endif
     std::lock_guard<std::mutex> lock(RegistryMutex());
     if (RegistryFrozen().load(std::memory_order_acquire)) {
         RT_LOG(RT_TAG_RUNTIME) << "ERROR: Attempted to register function after registry was finalized: 0x"

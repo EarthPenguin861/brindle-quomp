@@ -432,7 +432,7 @@ add_executable(WiiCompiled "${MKW_BASE_PRODUCT_SOURCE}")
 mkw_configure_product(WiiCompiled)
 mkw_add_product_icon(WiiCompiled)
 if(MKW_PLATFORM_TVOS)
-    mkw_configure_tvos_bundle(WiiCompiled "WiiCompiled" "${MKW_TVOS_BUNDLE_IDENTIFIER}")
+    mkw_configure_tvos_bundle(WiiCompiled "NSMBW" "${MKW_TVOS_BUNDLE_IDENTIFIER}")
     if(MKW_PGO_GENERATE)
         # Links the profile runtime (libclang_rt.profile_tvos.a) that keeps the counters.
         target_link_options(WiiCompiled PRIVATE -fprofile-instr-generate)

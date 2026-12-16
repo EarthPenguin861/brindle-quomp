@@ -136,7 +136,7 @@ mkw_resolve_project() {
     for project in "$1"/projects/*/recomp.yml; do
         [[ -f "$project" && "$(mkw_project_pin "$project" dol)" == "$dol_sha" ]] || continue
         game_id=$(mkw_project_pin "$project" game_id)
-        if [[ "$(mkw_sha256 "$2/StaticR.rel")" != "$(mkw_project_pin "$project" rel)" ]]; then
+        if [[ -n "$(mkw_project_pin "$project" rel)" && "$(mkw_sha256 "$2/StaticR.rel")" != "$(mkw_project_pin "$project" rel)" ]]; then
             printf 'StaticR.rel does not match the clean %s release of main.dol.\n' "$game_id" >&2
             return 1
         fi

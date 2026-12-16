@@ -217,6 +217,35 @@ def main() -> int:
         if key in unmatched:
             unmatched.remove(key)
     functions.update(propagated)
+    if want is not None:
+        multi = sum(1 for mt, v in votes.items() if mt in want and len(v) > 1)
+        hit = sum(1 for mt in votes if mt in want)
+        print(f"call-graph: {len(votes)} callees seen in exact pairs, {hit} wanted, {multi} wanted with "
+              f"conflicting votes, {len(propagated)} propagated (all, before the want filter)", file=sys.stderr)
+
+    # Call-graph propagation into functions whose code differs between the games: an exactly matched
+    # caller pair calls (bl) the same callee at the same instruction index. Votes must be unanimous.
+    votes: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    for ms, mraw, ns_s, nraw in pairs:
+        for i, (mw, nw) in enumerate(zip(mraw, nraw)):
+            if mw >> 26 == 18 and mw & 1 and nw >> 26 == 18 and nw & 1:
+                votes[bl_target(ms + 4 * i, mw)][bl_target(ns_s + 4 * i, nw)] += 1
+    propagated = {}
+    for mt, v in votes.items():
+        key = f"{mt:08X}"
+        if key in functions or len(v) != 1:
+            continue
+        (nt, _count), = v.items()
+        propagated[key] = f"{nt:08X}"
+        ambiguous.pop(key, None)
+        if key in unmatched:
+            unmatched.remove(key)
+    functions.update(propagated)
+    if want is not None:
+        multi = sum(1 for mt, v in votes.items() if mt in want and len(v) > 1)
+        hit = sum(1 for mt in votes if mt in want)
+        print(f"call-graph: {len(votes)} callees seen in exact pairs, {hit} wanted, {multi} wanted with "
+              f"conflicting votes, {len(propagated)} propagated (all, before the want filter)", file=sys.stderr)
 
     # Data equivalences from lis/addi|load|store pairs and SDA offsets.
     data_votes: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))

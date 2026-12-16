@@ -1,0 +1,43 @@
+schema_version: 1
+workspace_root: ../..
+
+project:
+  id: nsmbw-smne01-rev2
+  display_name: New Super Mario Bros. Wii (NTSC-U rev 2)
+  game_id: SMNE01
+  region: E
+  base_manifest_format: nsmbw-recomp-base-manifest
+  base_manifest_stem: nsmbw_base
+
+memory:
+  base: 0x80000000
+  size: 0x01800000
+  sda_base: 0x8042F680
+  sda2_base: 0x80433080
+
+inputs:
+  # main.dol with the four REL modules linked at their fixed addresses as extra sections
+  # (tools/nsmbw/build_inputs.py). Not in git: built from the user's own disc.
+  dol:
+    path: Assets/main.dol
+    sha256: 880d9667282952ed48c915f6a4d42fca20b80bdbcff6ede7286c062da9088535
+
+translation:
+  entry_points:
+    - 0x80004050
+  function_map:
+    # dtk analysis of the user's disc; not in git (projects/nsmbw/MAP.txt is a local symlink).
+    path: projects/nsmbw/MAP.txt
+  allow_unsupported_instructions: false
+
+runtime:
+  native_registration_root: runtime/src
+  native_abi_directories:
+    - runtime/src/hle/gx
+
+output:
+  root: generated
+  functions: functions
+  runtime_config: RuntimeConfig.h
+  data_initializer: data_sections_init.cpp
+  base_manifest: ../build/base/nsmbw_base_manifest.json

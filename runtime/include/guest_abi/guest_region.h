@@ -214,7 +214,14 @@ inline constexpr Facts kFacts[kCount] = {
     {"RMCJ01", 'J', 0x524D434Au, 0u, 0x80398B00u, "JPN", "RVL-001(JPN)", "LJ", "NTSC", "JP"},
 };
 
+#if defined(WIICOMP_GAME_NSMBW)
+// New Super Mario Bros. Wii, NTSC-U (SMNE01). Arena lo is __ArenaLo from OSInit (stack top
+// 0x8043FC40 + 0x2000 debugger stack).
+inline constexpr Facts kNsmbwFacts = {"SMNE01", 'E', 0x534D4E45u, 0u, 0x80441C40u, "USA", "RVL-001(USA)", "LU", "NTSC", "US"};
+inline const Facts& CurrentFacts() noexcept { return kNsmbwFacts; }
+#else
 inline const Facts& CurrentFacts() noexcept { return kFacts[static_cast<size_t>(Current())]; }
+#endif
 
 } // namespace GuestRegion
 

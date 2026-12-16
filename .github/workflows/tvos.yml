@@ -5,7 +5,7 @@
 # MKW_DATA_KEY repository secret. The finished, ad-hoc signed WiiCompiled.ipa contains the game,
 # so it is encrypted with the same key before it is published as the release `tvos-<run number>`;
 # Launcher/tvos/fetch-ipa.sh downloads and decrypts it on your own machine for atvloadly.
-name: tvOS build
+name: NSMBW tvOS build
 run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }}${{ inputs.translated_slp && ', translated SLP' || '' }}${{ inputs.thin_lto && ', ThinLTO' || '' }}${{ inputs.pgo && inputs.pgo != 'off' && format(', PGO {0}', inputs.pgo) || '' }}${{ inputs.pgo == 'use' && inputs.pgo_profiles && inputs.pgo_profiles != '*.profraw' && format(' {0}', inputs.pgo_profiles) || '' }})
 
 on:
@@ -108,15 +108,19 @@ jobs:
 
       - name: Restore the game data
         run: |
+          # nsmbw-data.tar holds the user's own disc files (DATA/), the combined DOL and function map
+          # made from them (tools/nsmbw/build_inputs.py), and the address map (tools/nsmbw/gen_map.py).
           mkdir -p "$RUNNER_TEMP/game" Assets
-          gh release download game-data --dir "$RUNNER_TEMP/game" --pattern 'mkw-data.tar.enc.part-*'
-          cat "$RUNNER_TEMP"/game/mkw-data.tar.enc.part-* \
+          gh release download game-data --dir "$RUNNER_TEMP/game" --pattern 'nsmbw-data.tar.enc.part-*'
+          cat "$RUNNER_TEMP"/game/nsmbw-data.tar.enc.part-* \
             | "$OPENSSL" enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:MKW_DATA_KEY \
-            | tar -xf - -C Assets
+            | tar -xf - -C "$RUNNER_TEMP/game"
+          mv "$RUNNER_TEMP/game/DATA" Assets/DATA
+          mv "$RUNNER_TEMP/game/main_combined.dol" Assets/main.dol
+          mv "$RUNNER_TEMP/game/MAP.txt" projects/nsmbw/MAP.txt
+          mv "$RUNNER_TEMP/game/nsmbw_map.inc" runtime/include/guest_abi/nsmbw_map.inc
           rm -rf "$RUNNER_TEMP/game"
-          cp Assets/DATA/sys/main.dol Assets/main.dol
-          cp Assets/DATA/files/rel/StaticR.rel Assets/StaticR.rel
-          shasum -a 256 Assets/main.dol Assets/StaticR.rel
+          shasum -a 256 Assets/main.dol Assets/DATA/sys/main.dol
           du -sh Assets/DATA
           df -h /
 
@@ -152,7 +156,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build WiiCompiled for tvOS
+      - name: Build NSMBW for tvOS
         run: |
           pgo=()
           case "${{ inputs.pgo }}" in
@@ -189,7 +193,7 @@ jobs:
           # fails, the encrypted parts are kept as a run artifact (next step).
           if ! gh release create "$tag" "$out"/WiiCompiled.ipa.enc.part-* \
             --target "${{ github.sha }}" \
-            --title "WiiCompiled tvOS build ${{ github.run_number }} (${{ inputs.cpu }}, game data ${{ inputs.game_data || 'bundled' }})" \
+            --title "NSMBW tvOS build ${{ github.run_number }} (${{ inputs.cpu }}, game data ${{ inputs.game_data || 'bundled' }})" \
             --notes "Encrypted WiiCompiled.ipa (built for ${{ inputs.cpu }}). Download and decrypt with: bash Launcher/tvos/fetch-ipa.sh KEY_FILE OUT_DIR $tag"; then
             echo "::warning::Could not publish release $tag; the encrypted IPA is attached to this run instead."
             echo "fallback=true" >> "$GITHUB_OUTPUT"

@@ -12,4 +12,14 @@ void FatalUnknownAddress(uint32_t pal) noexcept {
     std::abort();
 }
 
+#if defined(WIICOMP_GAME_NSMBW)
+void NoteUnmappedAddress(uint32_t pal) noexcept {
+    static thread_local uint32_t last = 0;
+    if (pal != last) {
+        last = pal;
+        std::fprintf(stderr, "[nsmbw] MKW address 0x%08X has no NSMBW counterpart; ignored\n", pal);
+    }
+}
+#endif
+
 } // namespace GuestRegion

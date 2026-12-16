@@ -230,6 +230,14 @@ int RunCheckBaseModAwareness(string[] argsTail)
 RuntimeNativeIndex ResolveRegionalNativeIndex(string nativeSourceDirectory, string? indexPath)
 {
     var index = RuntimeNativeIndexBuilder.Resolve(nativeSourceDirectory, indexPath, Console.Error);
+    if (RequireProject().Identity.GameId?.StartsWith("SMN", StringComparison.OrdinalIgnoreCase) == true)
+    {
+        // NSMBW: the runtime's MKW-named natives are re-keyed through the generated match table.
+        var mapPath = Path.GetFullPath(Path.Combine(nativeSourceDirectory, "..", "include", "guest_abi", "nsmbw_map.inc"));
+        if (!File.Exists(mapPath))
+            throw new FileNotFoundException("NSMBW builds need the generated MKW->NSMBW map (tools/nsmbw).", mapPath);
+        return index.ForAddressMap(RuntimeNativeIndexMapping.LoadGameMap(mapPath), Console.Error);
+    }
     var region = GuestRegions.FromGameId(RequireProject().Identity.GameId);
     var tablePath = GuestAddressTable.DefaultPath(nativeSourceDirectory);
     // A runtime without a table can only be built for PAL.
@@ -800,6 +808,12 @@ int RunTranslateRecursive(string[] argsTail)
 
             foreach (var target in discoveryTargets)
             {
+                // An absolute branch into low memory (NSMBW's __OSDBJump: bla 0x60) names a
+                // hardware vector that is not part of the loaded image; it is never translated.
+                if (!image.Value.Contains(target, sizeof(uint)))
+                {
+                    continue;
+                }
                 knownBaseFunctionEntryPoints.Add(target);
                 if (visited.Add(target))
                 {

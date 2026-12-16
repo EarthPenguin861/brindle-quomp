@@ -334,8 +334,14 @@ void SystemBridge::Initialize() {
     // These set up vtables and other critical infrastructure
     RT_LOG(RT_TAG_RUNTIME) << "Running static constructors for main DOL..." << std::endl;
 
+#if defined(WIICOMP_GAME_NSMBW)
+    // NSMBW (SMNE01 rev 2) main.dol .ctors section.
+    const uint32_t dolCtorStart = 0x802ED9E0u;
+    const uint32_t dolCtorEnd = 0x802EDCC0u;
+#else
     const uint32_t dolCtorStart = MKW_GADDR(80244DE0);
     const uint32_t dolCtorEnd = MKW_GADDR(80244EA0);
+#endif
 
     int dolCount = 0;
     for (uint32_t addr = dolCtorStart; addr < dolCtorEnd; addr += 4) {
@@ -370,6 +376,11 @@ void SystemBridge::Initialize() {
     }
     RT_LOG(RT_TAG_RUNTIME) << "Executed " << dolCount << " main DOL static constructors." << std::endl;
 
+#if defined(WIICOMP_GAME_NSMBW)
+    // NSMBW links its REL modules itself (OSLinkFixed); each module's _prolog runs its ctors.
+    g_suppressSehReporting = false;
+    return;
+#endif
     // StaticR.rel ctors must be run manually since we aren't using OSLink
     RT_LOG(RT_TAG_RUNTIME) << "Running static constructors for StaticR.rel..." << std::endl;
 

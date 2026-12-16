@@ -87,3 +87,8 @@ output.txt
 # NSMBW tooling (game-independent code only; no symbols or game data)
 !/tools/nsmbw/
 /tools/nsmbw/__pycache__/
+/Assets/nsmbw_combined.dol
+/projects/nsmbw/MAP.txt
+/generated-nsmbw/
+/build-nsmbw/
+/runtime/include/guest_abi/nsmbw_map.inc
