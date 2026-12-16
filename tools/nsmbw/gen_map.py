@@ -154,6 +154,33 @@ def place_data(wanted, result, votes, window=0x100):
     return placed
 
 
+def native_names(runtime_root):
+    """{MKW address: C++ name} for the runtime's native registrations (OSSuspendThread_HLE_801aa6a8)."""
+    out = {}
+    pats = [re.compile(r"PPC_NATIVE_OVERRIDE(?:_VOID)?\(\s*([0-9A-Fa-f]{8})\s*,\s*([A-Za-z_]\w*)"),
+            re.compile(r"REGISTER_NATIVE_FUNCTION(?:_AS)?\(\s*0x([0-9A-Fa-f]{8})\s*,\s*([A-Za-z_]\w*)")]
+    for f in Path(runtime_root).rglob("*.cpp"):
+        if "nsmbw" in f.parts:
+            continue
+        t = f.read_text(errors="replace")
+        for pat in pats:
+            for a, n in pat.findall(t):
+                out.setdefault(int(a, 16), n)
+    return out
+
+
+def sdk_names_from_native(n):
+    """OSSuspendThread_HLE_801aa6a8 -> {OSSuspendThread}; OS____PSInit_801a04a0 -> {__OSPSInit, ...}."""
+    base = re.sub(r"(_HLE)?(_[0-9A-Fa-f]{8})?$", "", n)
+    base = re.sub(r"_HLE$", "", base)
+    out = {base}
+    m = re.match(r"^([A-Z]{2,5})__+(.*)$", base)  # OS____PSInit -> OS + __PSInit
+    if m:
+        p, x = m.groups()
+        out |= {p + x.lstrip("_"), "__" + p + x.lstrip("_")}
+    return out
+
+
 def s16(v):
     return v - 0x10000 if v & 0x8000 else v
 
@@ -165,6 +192,7 @@ def main():
     ap.add_argument("--mkw-map", required=True)
     ap.add_argument("--nsmbw-map", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--runtime-root", help="runtime/src: match natives by their C++ names too")
     ap.add_argument("--identity-dir", help="directory of NSMBW-only natives (identity rows)")
     ap.add_argument("--mkw-dol", help="MKW main.dol: derive more globals from same-shaped function pairs")
     ap.add_argument("--nsmbw-dol", help="NSMBW combined DOL (with --mkw-dol)")
@@ -186,6 +214,14 @@ def main():
         if len(hits) == 1:
             result[addr] = hits[0]
             why[addr] = "name"
+    if a.runtime_root:
+        ns_unique = {n: v[0] for n, v in ns_by_name.items() if len(v) == 1}
+        for addr, cname in sorted(native_names(a.runtime_root).items()):
+            if addr in want and addr not in result:
+                hits = {ns_unique[c] for c in sdk_names_from_native(cname) if c in ns_unique}
+                if len(hits) == 1:
+                    result[addr] = hits.pop()
+                    why[addr] = "native-name"
     anchors = {int(k, 16): int(v, 16) for k, v in d.get("anchors", d["functions"]).items()}
     for k, v in place_by_position(want, result, anchors, mk, read_map(a.nsmbw_map)).items():
         result[k] = v
@@ -236,7 +272,7 @@ def main():
     for k in sorted(result):
         lines.append(f"NSMBW_MAP({k:08X}, {result[k]:08X})  // {why[k]} {mk.get(k, '')}")
     Path(a.out).write_text("\n".join(lines) + "\n")
-    counts = {w: sum(1 for x in why.values() if x == w) for w in ("code", "name", "slot", "dataref", "near", "data")}
+    counts = {w: sum(1 for x in why.values() if x == w) for w in ("code", "name", "native-name", "slot", "dataref", "near", "data")}
     print(f"{len(result)}/{len(want)} runtime addresses mapped {counts}; "
           f"{len(want) - len(result)} unmapped", file=sys.stderr)
 
