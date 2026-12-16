@@ -646,7 +646,13 @@ bool WiimoteMode() noexcept {
             if (std::strcmp(value, "wiimote") == 0) return true;
             if (std::strcmp(value, "gamecube") == 0 || std::strcmp(value, "0") == 0) return false;
         }
+#if defined(WIICOMP_GAME_NSMBW)
+        // NSMBW reads only Wii Remotes (no GameCube controller support), so the remote is one
+        // unless the settings ask for GameCube mode explicitly.
+        return RuntimeConfigFile::SiriRemoteMode() != "gamecube";
+#else
         return RuntimeConfigFile::SiriRemoteMode() == "wiimote";
+#endif
     }();
     return enabled;
 }
