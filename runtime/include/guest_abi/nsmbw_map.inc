@@ -379,6 +379,7 @@ NSMBW_MAP(801B23A0, 801DD860)  // code SCGetProductArea
 NSMBW_MAP(801B24C8, 801DD940)  // code SCGetProductGameRegion
 NSMBW_MAP(801B2DE0, 801BAEF0)  // name SIInit
 NSMBW_MAP(801B3ACC, 801BB840)  // name SISetSamplingRate
+NSMBW_MAP(801B4310, 801B4310)  // nsmbw-native 
 NSMBW_MAP(801B90F4, 801BC3E0)  // code VISetPreRetraceCallback
 NSMBW_MAP(801B9138, 801BC430)  // code VISetPostRetraceCallback
 NSMBW_MAP(801B9294, 801BC5A0)  // slot __VIInit
