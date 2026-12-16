@@ -12,8 +12,8 @@ pats = [
 ]
 addrs = set()
 for p in list(root.rglob("*.cpp")) + list(root.rglob("*.h")) + list(root.rglob("*.inc")):
-    if "third_party" in p.parts:
-        continue
+    if "third_party" in p.parts or "nsmbw" in p.parts:
+        continue  # runtime/src/hle/nsmbw names NSMBW addresses (identity rows in gen_map.py)
     text = p.read_text(errors="replace")
     for pat in pats:
         addrs.update(int(m, 16) for m in pat.findall(text))
