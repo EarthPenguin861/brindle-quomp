@@ -352,9 +352,9 @@ void SystemBridge::Initialize() {
     RT_LOG(RT_TAG_RUNTIME) << "Running static constructors for main DOL..." << std::endl;
 
 #if defined(WIICOMP_GAME_NSMBW)
-    // NSMBW (SMNE01 rev 2) main.dol .ctors section.
-    const uint32_t dolCtorStart = 0x802ED9E0u;
-    const uint32_t dolCtorEnd = 0x802EDCC0u;
+    // NSMBW (SMNP01 rev 1) main.dol .ctors section.
+    const uint32_t dolCtorStart = 0x802EDCE0u;
+    const uint32_t dolCtorEnd = 0x802EDFC0u;
 #else
     const uint32_t dolCtorStart = MKW_GADDR(80244DE0);
     const uint32_t dolCtorEnd = MKW_GADDR(80244EA0);

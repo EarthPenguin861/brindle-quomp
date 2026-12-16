@@ -2,25 +2,25 @@ schema_version: 1
 workspace_root: ../..
 
 project:
-  id: nsmbw-smne01-rev2
-  display_name: New Super Mario Bros. Wii (NTSC-U rev 2)
-  game_id: SMNE01
-  region: E
+  id: nsmbw-smnp01-rev1
+  display_name: New Super Mario Bros. Wii (PAL rev 1)
+  game_id: SMNP01
+  region: P
   base_manifest_format: nsmbw-recomp-base-manifest
   base_manifest_stem: nsmbw_base
 
 memory:
   base: 0x80000000
   size: 0x01800000
-  sda_base: 0x8042F680
-  sda2_base: 0x80433080
+  sda_base: 0x8042F980
+  sda2_base: 0x80433360
 
 inputs:
   # main.dol with the four REL modules linked at their fixed addresses as extra sections
   # (tools/nsmbw/build_inputs.py). Not in git: built from the user's own disc.
   dol:
     path: Assets/main.dol
-    sha256: 880d9667282952ed48c915f6a4d42fca20b80bdbcff6ede7286c062da9088535
+    sha256: 9c418868803f7f41373592c447db2a975bc1c81cd163ed2174c5da5f1a683ff1
 
 translation:
   entry_points:

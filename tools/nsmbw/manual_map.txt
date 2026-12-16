@@ -1,12 +1,12 @@
-# MKW PAL address -> NSMBW (SMNE01 rev 2) address, checked by hand. gen_map.py applies these first.
+# MKW PAL address -> NSMBW (SMNP01 rev 1) address, checked by hand. gen_map.py applies these first.
 # Only for functions too short or too generic for the code matcher to place uniquely.
 #
 # EGG::Thread::start: lwz r12,0(r3); lwz r12,0xC(r12); mtctr r12; bctr (fiber_manager.cpp's
 # deferred-start loop recognises EGG thread entries by it). NSMBW: after EGG::Thread::initialize.
-8024373C 802BA860
+8024373C 802BA9A0
 #
 # GXDrawDone: writes BP 0x45000002 (PE draw done), clears the finish flag (lbl_8042A8E0 = MKW
 # 0x803867D8) and OSSleepThreads on the finish queue (lbl_8042A8D8) until the PE finish interrupt.
 # The runtime has no PE interrupt; without its native the game's main thread slept forever (build 11
 # thread dump). NSMBW has no GXSetDrawSync (no 0x48 token write anywhere), so that hook stays unmapped.
-8016EAB0 801C4EA0
+8016EAB0 801C4FE0

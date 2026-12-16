@@ -5,7 +5,7 @@ The runtime has no IPL ROM. NSMBW's dRomFontMgr loads the system font through nw
 whose OSInitFont reads 0x3000 Yay0-compressed bytes at ROM offset 0x1FCF00 and expands the 2-bit
 glyph sheets into GX I4 textures. This script writes such a ROM region, so __OSReadROM can serve it.
 
-Format (as NSMBW's OSInitFont/ExpandFontSheet decode it, SMNE01 rev 2 0x801B0D60/0x801B0AF0):
+Format (as NSMBW's OSInitFont/ExpandFontSheet decode it, SMNP01 rev 1 0x801B0EA0/0x801B0C30):
   OSFontHeader (big endian, 0x30 bytes)
     0x00 fontType  0x02 firstChar  0x04 lastChar  0x06 invalChar  0x08 ascent  0x0A descent
     0x0C width     0x0E leading    0x10 cellWidth 0x12 cellHeight 0x14 sheetSize (u32)

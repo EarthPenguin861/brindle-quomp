@@ -86,7 +86,7 @@ def main() -> int:
     ap.add_argument("--game", required=True, type=Path, help="extracted disc DATA directory")
     ap.add_argument("--dtk", required=True, type=Path, help="dtk project dir with *symbols.txt")
     ap.add_argument("--versions", required=True, type=Path, help="Kamek versions-nsmbw.txt")
-    ap.add_argument("--version", default="E2")
+    ap.add_argument("--version", default="P1")
     ap.add_argument("--decomp-syms", type=Path, help="NSMBW-Decomp syms.txt (P1 names)")
     ap.add_argument("--out", required=True, type=Path)
     args = ap.parse_args()

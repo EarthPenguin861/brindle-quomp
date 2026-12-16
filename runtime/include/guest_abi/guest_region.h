@@ -223,9 +223,9 @@ inline constexpr Facts kFacts[kCount] = {
 };
 
 #if defined(WIICOMP_GAME_NSMBW)
-// New Super Mario Bros. Wii, NTSC-U (SMNE01). Arena lo is __ArenaLo from OSInit (stack top
-// 0x8043FC40 + 0x2000 debugger stack).
-inline constexpr Facts kNsmbwFacts = {"SMNE01", 'E', 0x534D4E45u, 0u, 0x80441C40u, "USA", "RVL-001(USA)", "LU", "NTSC", "US"};
+// New Super Mario Bros. Wii, PAL rev 1 (SMNP01). Arena lo is __ArenaLo from OSInit (stack top
+// 0x8043FF20 + 0x2000 debugger stack).
+inline constexpr Facts kNsmbwFacts = {"SMNP01", 'P', 0x534D4E50u, 1u, 0x80441F20u, "EUR", "RVL-001(EUR)", "LEH", "PAL", "EU"};
 inline const Facts& CurrentFacts() noexcept { return kNsmbwFacts; }
 #else
 inline const Facts& CurrentFacts() noexcept { return kFacts[static_cast<size_t>(Current())]; }
