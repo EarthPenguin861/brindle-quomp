@@ -552,6 +552,9 @@ void SystemBridge::SeedLowMemDefaults(const Memory::Config& config) {
     entries.push_back({0x800000FCu, kCpuClockHz, "__OSClock"});
     entries.push_back({0x80003140u, kIos36Version, "IOS36 version"});
     entries.push_back({0x80003144u, kIos36Date, "IOS36 date"});
+    // The apploader records the IOS the title's TMD asks for here; NSMBW's OSInit (2009 SDK) stops
+    // with "This firmware is an improper version for this SDK" unless it matches 0x80003140.
+    entries.push_back({0x80003188u, kIos36Version, "Apploader expected IOS version"});
 
     if (mem1Size != 0) {
         const uint32_t mem1End = Memory::kMem1CachedBase + mem1Size;
