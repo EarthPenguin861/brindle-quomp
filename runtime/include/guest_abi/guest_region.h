@@ -109,13 +109,21 @@ inline Id Current() noexcept { return static_cast<Id>(kMkwGuestRegion); }
 constexpr uint32_t NsmbwLookup(uint32_t pal);
 void NoteUnmappedAddress(uint32_t pal) noexcept;
 
+// An MKW global with no NSMBW counterpart gets a private slot in the unused top megabyte of the
+// MEM2 FST reservation (system_bridge.cpp reserves 2 MB; NSMBW's FST is 35 KB), so MKW-only
+// bookkeeping in shared natives reads and writes harmless memory instead of faulting at 0.
+// Registrations go through Translate(), which still yields 0 and skips them.
+inline constexpr uint32_t kNsmbwUnmappedScratch = 0x97EC0000u;
+
 template <uint32_t Pal>
 inline uint32_t Address() noexcept {
     constexpr uint32_t address = NsmbwLookup(Pal);
     if constexpr (address == 0) {
         NoteUnmappedAddress(Pal);
+        return kNsmbwUnmappedScratch + (Pal & 0xFFFFFu);
+    } else {
+        return address;
     }
-    return address;
 }
 
 template <uint32_t Pal>

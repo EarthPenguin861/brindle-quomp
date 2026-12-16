@@ -1,3 +1,7 @@
+#if defined(__APPLE__) || defined(__linux__)
+#include <dlfcn.h>
+#include <execinfo.h>
+#endif
 #include "memory.h"
 #include "hle/hollywood_gpio.h"
 
@@ -415,6 +419,22 @@ Region& ResolveRegion(uint32_t address, size_t length) {
         if (symbolsReady && SymFromAddr(process, addressValue, &displacement, symbol))
             std::cerr << " " << symbol->Name << "+0x" << displacement;
         std::cerr << std::dec << std::endl;
+    }
+#elif defined(__APPLE__) || defined(__linux__)
+    {
+        void* frames[32];
+        const int captured = backtrace(frames, 32);
+        RT_LOG(RT_TAG_MEMORY) << "host stack at first invalid guest access:" << std::endl;
+        for (int index = 0; index < captured; ++index) {
+            Dl_info info{};
+            const bool known = dladdr(frames[index], &info) != 0;
+            std::cerr << "  #" << index << " " << (known && info.dli_sname ? info.dli_sname : "?")
+                      << std::hex << " image+0x"
+                      << (known && info.dli_fbase ? reinterpret_cast<uintptr_t>(frames[index]) -
+                                                        reinterpret_cast<uintptr_t>(info.dli_fbase)
+                                                  : 0)
+                      << std::dec << std::endl;
+        }
     }
 #endif
     std::cerr.flush();

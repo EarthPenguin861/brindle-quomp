@@ -128,6 +128,12 @@ void WriteEggScreenRecord(uint32_t recordAddr, uint32_t width) {
 }
 
 void ApplyEggScreenRecords(uint32_t surfaceWidth, uint32_t surfaceHeight) {
+#if defined(WIICOMP_GAME_NSMBW)
+    // MKW's EGG screen records, draw lists and screen callbacks have no NSMBW counterpart.
+    (void)surfaceWidth;
+    (void)surfaceHeight;
+    return;
+#endif
     using namespace MkwDynamicAspect;
     if (g_forceAspect) {
         surfaceWidth = g_widescreen ? 16u : 4u;
@@ -163,6 +169,9 @@ void ApplyEggScreenRecords(uint32_t surfaceWidth, uint32_t surfaceHeight) {
 
 
 void AssertMkwOffscreenScreenBypass() {
+#if defined(WIICOMP_GAME_NSMBW)
+    return;
+#endif
     static int lastSweptFrame = -1;
     if (lastSweptFrame == g_gxFrameCount) {
         return;
