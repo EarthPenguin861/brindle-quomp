@@ -67,7 +67,11 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) 
 // Mario Kart Wii's translated entry point. The products always boot here, so
 // this is applied as the default while parsing the command line; there is no
 // flag to override it.
+#if defined(WIICOMP_GAME_NSMBW)
+inline constexpr uint32_t kDefaultEntryAddress = 0x80004050u;  // NSMBW (SMNE01 rev 2) __start
+#else
 inline constexpr uint32_t kDefaultEntryAddress = 0x800060A4u;
+#endif
 
 class SystemBridge {
 public:
