@@ -129,6 +129,7 @@ NSMBW_MAP(8016E654, 801C4AD0)  // code GX::Flush
 NSMBW_MAP(8016E6B0, 801C4B30)  // code GX::ResetWriteGatherPipe
 NSMBW_MAP(8016E6E4, 801C4B70)  // callee __GX::Abort
 NSMBW_MAP(8016E848, 801C4CE0)  // callee GX::AbortFrame
+NSMBW_MAP(8016EAB0, 801C4EA0)  // manual GX::DrawDone
 NSMBW_MAP(8016EB70, 801C4F70)  // code GX::PixModeSync
 NSMBW_MAP(8016EB94, 801C4FA0)  // slot GX::PokeAlphaMode
 NSMBW_MAP(8016EBA4, 801C4FB0)  // slot GX::PokeAlphaUpdate
