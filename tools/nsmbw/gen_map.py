@@ -220,6 +220,7 @@ def main():
     ap.add_argument("--mkw-map", required=True)
     ap.add_argument("--nsmbw-map", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--manual", help="hand-checked MKW->NSMBW pairs (tools/nsmbw/manual_map.txt)")
     ap.add_argument("--runtime-root", help="runtime/src: match natives by their C++ names too")
     ap.add_argument("--identity-dir", help="directory of NSMBW-only natives (identity rows)")
     ap.add_argument("--mkw-dol", help="MKW main.dol: derive more globals from same-shaped function pairs")
@@ -234,9 +235,16 @@ def main():
             ns_by_name.setdefault(n, []).append(addr)
 
     result, why = {}, {}
+    if a.manual:
+        for line in Path(a.manual).read_text().splitlines():
+            line = line.split("#", 1)[0].split()
+            if len(line) == 2:
+                result[int(line[0], 16)] = int(line[1], 16)
+                why[int(line[0], 16)] = "manual"
     for k, v in d["functions"].items():
-        result[int(k, 16)] = int(v, 16)
-        why[int(k, 16)] = "code"
+        if int(k, 16) not in result:
+            result[int(k, 16)] = int(v, 16)
+            why[int(k, 16)] = "code"
     for addr in sorted(want - set(result)):
         hits = sorted({h for n in name_variants(mk.get(addr, "")) for h in ns_by_name.get(n, [])})
         if len(hits) == 1:
@@ -308,7 +316,7 @@ def main():
     for k in sorted(result):
         lines.append(f"NSMBW_MAP({k:08X}, {result[k]:08X})  // {why[k]} {mk.get(k, '')}")
     Path(a.out).write_text("\n".join(lines) + "\n")
-    counts = {w: sum(1 for x in why.values() if x == w) for w in ("code", "name", "native-name", "slot", "callee", "dataref", "near", "data")}
+    counts = {w: sum(1 for x in why.values() if x == w) for w in ("manual", "code", "name", "native-name", "slot", "callee", "dataref", "near", "data")}
     print(f"{len(result)}/{len(want)} runtime addresses mapped {counts}; "
           f"{len(want) - len(result)} unmapped", file=sys.stderr)
 

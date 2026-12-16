@@ -1,0 +1,6 @@
+# MKW PAL address -> NSMBW (SMNE01 rev 2) address, checked by hand. gen_map.py applies these first.
+# Only for functions too short or too generic for the code matcher to place uniquely.
+#
+# EGG::Thread::start: lwz r12,0(r3); lwz r12,0xC(r12); mtctr r12; bctr (fiber_manager.cpp's
+# deferred-start loop recognises EGG thread entries by it). NSMBW: after EGG::Thread::initialize.
+8024373C 802BA860

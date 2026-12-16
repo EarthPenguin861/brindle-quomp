@@ -654,8 +654,16 @@ uint8_t MemoryInline::Read8Slow(uint32_t addr) {
     return ReadScalar<uint8_t>(addr);
 }
 
+// VI DTV status (VI_VISEL, read-only): bit 0 = component cable, bit 1 = Japanese-font console.
+// NSMBW's OS font code (OSGetFontEncode and the font loaders) and two VI helpers read it inline
+// in nine places, so it is answered here rather than per function: a composite-cable US console.
+constexpr uint32_t kViDtvStatusRegister = 0xCC00206Eu;
+
 uint16_t MemoryInline::Read16Slow(uint32_t addr) {
     if (IsMmioAddress(addr)) {
+        if (addr == kViDtvStatusRegister) {
+            return 0;
+        }
         ThrowMmioReadBlocked(addr, sizeof(uint16_t));
     }
     ResolveDeferredReads(addr, sizeof(uint16_t));
