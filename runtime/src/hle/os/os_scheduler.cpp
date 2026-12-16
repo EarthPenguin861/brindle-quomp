@@ -1,7 +1,10 @@
 // SelectThread scheduler, OSWakeupThread and the OSMutex primitives.
 
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <sstream>
 
 #include "abi_bridge.h"
 #include "memory.h"
@@ -127,10 +130,61 @@ extern "C" void OS__SetCurrentContext_801a1e70(uint32_t contextAddr);
 // Fibers instead of blocking InvokeIndirectJump.
 // ============================================================================
 
+void DumpGuestThreadStack(std::ostream& os, const CpuContext* cpu);  // system_bridge.cpp
+
+namespace {
+// MKW_THREAD_DUMP=<seconds>: once, that long after the first reschedule, log every guest thread on
+// the OS active-thread list (0x800000DC, linked through OSThread+0x2FC) with its state, priority,
+// the queue it waits on and its saved guest stack. For finding what a stalled game waits for.
+void MaybeDumpGuestThreads()
+{
+    static const double at = [] {
+        const char* value = std::getenv("MKW_THREAD_DUMP");
+        return value != nullptr ? std::atof(value) : -1.0;
+    }();
+    if (at < 0) {
+        return;
+    }
+    static const auto start = std::chrono::steady_clock::now();
+    static bool done = false;
+    if (done || std::chrono::steady_clock::now() - start < std::chrono::duration<double>(at)) {
+        return;
+    }
+    done = true;
+    std::ostringstream os;
+    os << "[threads] guest thread dump at " << at << " s (running 0x" << std::hex
+       << ::Memory::Read32(0x800000E4u) << ")" << std::endl;
+    uint32_t thread = ::Memory::Read32(0x800000DCu);
+    for (int n = 0; thread != 0 && n < 64; ++n) {
+        try {
+            os << "[threads] thread 0x" << std::hex << thread << std::dec
+               << " state=" << ::Memory::Read16(thread + 0x2C8u)
+               << " suspend=" << static_cast<int32_t>(::Memory::Read32(thread + 0x2CCu))
+               << " prio=" << ::Memory::Read32(thread + 0x2D0u) << std::hex
+               << " queue=0x" << ::Memory::Read32(thread + 0x2DCu)
+               << " mutex=0x" << ::Memory::Read32(thread + 0x2F0u)
+               << " stack=0x" << ::Memory::Read32(thread + 0x308u) << "-0x" << ::Memory::Read32(thread + 0x304u)
+               << std::dec << std::endl;
+            if (auto* fiber = Fiber::GuestFiberManager::GetFiber(thread)) {
+                DumpGuestThreadStack(os, &fiber->cpuContext);
+            } else {
+                os << "[threads]   (no fiber)" << std::endl;
+            }
+            thread = ::Memory::Read32(thread + 0x2FCu);
+        } catch (const ::Memory::AccessViolation&) {
+            os << "[threads]   (unreadable)" << std::endl;
+            break;
+        }
+    }
+    RT_LOG(RT_TAG_OS) << os.str() << std::flush;
+}
+} // namespace
+
 extern "C" void SelectThread_801a9c08(CpuContext* ctx)
 {
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
     const uint32_t forceSwitch = cpu->gpr[3];
+    MaybeDumpGuestThreads();
 
     ProcessSleepTimers(cpu);
 

@@ -309,6 +309,19 @@ void DumpGuestCrashHints(std::ostream& os, const CpuContext* cpu) {
 
 } // namespace
 
+// For the scheduler's thread dump (MKW_THREAD_DUMP): one guest thread's saved stack.
+void DumpGuestThreadStack(std::ostream& os, const CpuContext* cpu) {
+    if (!cpu) {
+        return;
+    }
+    os << "[runtime] Guest refs:";
+    PrintGuestValue(os, "pc", cpu->pc);
+    PrintGuestValue(os, "lr", cpu->lr);
+    os << std::endl;
+    DumpGuestStackHints(os, cpu);
+    DumpGuestBackchain(os, cpu);
+}
+
 void SystemBridge::Initialize() {
     const auto memoryConfig = Memory::Config::WiiDefaults();
     Memory::Init(memoryConfig);
