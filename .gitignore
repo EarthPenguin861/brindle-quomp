@@ -83,3 +83,7 @@ output.txt
 /IPA/
 *.ipa
 *.ipa.enc.part-*
+
+# NSMBW tooling (game-independent code only; no symbols or game data)
+!/tools/nsmbw/
+/tools/nsmbw/__pycache__/
