@@ -290,6 +290,9 @@ def main() -> int:
         else:
             conflicts[key] = {f"{k:08X}": v for k, v in votes.items()}
 
+    # Every exact pair, wanted or not: gen_map.py uses them as anchors to place unmatched functions
+    # by their position between matched neighbours (SDK libraries keep their function order).
+    anchors = dict(functions)
     if want is not None:
         keep = {f"{w:08X}" for w in want}
         functions = {k: v for k, v in functions.items() if k in keep}
@@ -299,6 +302,7 @@ def main() -> int:
     result = {
         "propagated": sorted(propagated),
         "functions": functions,
+        "anchors": anchors,
         "ambiguous": ambiguous,
         "unmatched": unmatched,
         "data": data,

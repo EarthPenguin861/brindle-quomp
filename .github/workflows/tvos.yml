@@ -118,7 +118,8 @@ jobs:
           mv "$RUNNER_TEMP/game/DATA" Assets/DATA
           mv "$RUNNER_TEMP/game/main_combined.dol" Assets/main.dol
           mv "$RUNNER_TEMP/game/MAP.txt" projects/nsmbw/MAP.txt
-          mv "$RUNNER_TEMP/game/nsmbw_map.inc" runtime/include/guest_abi/nsmbw_map.inc
+          # The committed address map wins over the (older) one packed with the data.
+          [ -f runtime/include/guest_abi/nsmbw_map.inc ] || mv "$RUNNER_TEMP/game/nsmbw_map.inc" runtime/include/guest_abi/nsmbw_map.inc
           rm -rf "$RUNNER_TEMP/game"
           shasum -a 256 Assets/main.dol Assets/DATA/sys/main.dol
           du -sh Assets/DATA

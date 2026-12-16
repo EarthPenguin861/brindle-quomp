@@ -1,3 +1,8 @@
+#if defined(__APPLE__) || defined(__linux__)
+#include <execinfo.h>
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -845,6 +850,30 @@ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
 [[noreturn]] void FatalMissingGuestTarget(uint32_t target, CpuContext* cpu) noexcept {
     RT_LOG(RT_TAG_RUNTIME) << "InvokeIndirectCpu: target 0x" << std::hex << target
               << " not translated (missing function)" << std::dec << std::endl;
+#if defined(__APPLE__) || defined(__linux__)
+    {
+        // Which host code asked for the guest call: the guest registers alone do not say.
+        char threadName[64] = {};
+        pthread_getname_np(pthread_self(), threadName, sizeof(threadName));
+        std::cerr << "[runtime] host thread: \"" << threadName << "\"" << std::endl;
+        void* frames[48];
+        const int count = backtrace(frames, 48);
+        for (int i = 0; i < count; ++i) {
+            Dl_info info{};
+            const bool known = dladdr(frames[i], &info) != 0;
+            std::cerr << "[runtime] host #" << i << " " << frames[i] << " "
+                      << (known && info.dli_sname ? info.dli_sname : "?") << "+0x" << std::hex
+                      << (known && info.dli_saddr ? reinterpret_cast<uintptr_t>(frames[i]) -
+                                                        reinterpret_cast<uintptr_t>(info.dli_saddr)
+                                                  : 0)
+                      << " image_off=0x"
+                      << (known && info.dli_fbase ? reinterpret_cast<uintptr_t>(frames[i]) -
+                                                        reinterpret_cast<uintptr_t>(info.dli_fbase)
+                                                  : 0)
+                      << std::dec << std::endl;
+        }
+    }
+#endif
     RT_LOG(RT_TAG_RUNTIME) << "Caller LR = 0x" << std::hex << (cpu ? cpu->lr : 0u)
               << std::dec << std::endl;
     try {
@@ -1404,6 +1433,7 @@ int RuntimeMain(int argc, char** argv) {
         }
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();
+        RT_LOG(RT_TAG_RUNTIME) << "boot: registry finalized" << std::endl;
 
         // Initialize Aurora (graphics backend)
         // We use auto backend (or specific if needed) and set a default window size.
@@ -1508,6 +1538,7 @@ int RuntimeMain(int argc, char** argv) {
         Wiimote::ConfigureSdlHints(kHostSupportsWiiRemotes && RuntimeConfigFile::WiiRemotesEnabled());
 
         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
+        RT_LOG(RT_TAG_RUNTIME) << "boot: aurora_initialize returned" << std::endl;
         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {
             throw std::runtime_error(auroraInfo.initializationError != nullptr
                 ? auroraInfo.initializationError : "No supported graphics backend is available");
@@ -1548,6 +1579,7 @@ int RuntimeMain(int argc, char** argv) {
         g_auroraInitialized.store(true, std::memory_order_release);
         GxWorker::SetWaitCallback(ServiceGuestTimingDuringAuroraFrameWait);
         GxWorker::Start();
+        RT_LOG(RT_TAG_RUNTIME) << "boot: GX worker started" << std::endl;
 #if defined(__APPLE__)
         // aurora_initialize names this thread through SDL_SetCurrentThreadPriority(NORMAL), which
         // on Apple platforms is pthread_setschedparam(SCHED_OTHER, 37): the thread leaves the QoS
@@ -1578,6 +1610,7 @@ int RuntimeMain(int argc, char** argv) {
         currentEntryLabel = label;
         g_lastEntryLabel = currentEntryLabel;
 
+        RT_LOG(RT_TAG_RUNTIME) << "boot: entering " << label << std::endl;
         InvokeIndirectCpu(entry->address, &cpu);
         const uint32_t result = cpu.gpr[3];
         RT_LOG(RT_TAG_RUNTIME) << label << " => 0x" << std::hex << result << std::dec << " (" << result << ")" << std::endl;
