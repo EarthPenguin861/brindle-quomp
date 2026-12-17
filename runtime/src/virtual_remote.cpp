@@ -459,6 +459,12 @@ constexpr uint64_t kPadShakeHoldMs = 180;      // long enough for the game's 4-f
 constexpr float kPadTiltDeadZoneDeg = 4.0f;    // a slightly crooked grip does nothing
 constexpr float kPadTiltFullDeg = 30.0f;       // the controller's angle that is a full remote tilt
 
+float NormalizeTilt(float degrees) {
+    const float magnitude = std::max(0.0f, std::fabs(degrees) - kPadTiltDeadZoneDeg);
+    return std::copysign(std::min(1.0f, magnitude / (kPadTiltFullDeg - kPadTiltDeadZoneDeg)), degrees);
+}
+
+
 struct PadMotion {
     SDL_JoystickID sensorsFor = 0;
     bool haveGravity = false;
@@ -505,8 +511,7 @@ bool ApplyControllerMotion(uint32_t chan, Intent& intent) {
     if (length > 1.0f && intent.tilt == 0.0f) {  // the right stick, when it's in use, comes first
         // Turned clockwise, the right side drops and the reading on x goes negative.
         const float degrees = std::asin(std::clamp(-motion.gravity[0] / length, -1.0f, 1.0f)) * 57.29578f;
-        const float magnitude = std::max(0.0f, std::fabs(degrees) - kPadTiltDeadZoneDeg);
-        intent.tilt = std::copysign(std::min(1.0f, magnitude / (kPadTiltFullDeg - kPadTiltDeadZoneDeg)), degrees);
+        intent.tilt = NormalizeTilt(degrees);
     }
     return true;
 }
@@ -624,6 +629,9 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         if (remote.click) intent.buttons |= kWpadTwo;
         if (remote.playPause) intent.buttons |= kWpadOne;
         if (remote.menu) intent.buttons |= kWpadPlus;
+        // With the touch surface at the left, raising that end makes gravity.y negative.
+        const float sine = std::clamp(-remote.gravity[1], -1.0f, 1.0f);
+        intent.tilt = NormalizeTilt(std::asin(sine) * 57.29578f);
         const auto& a = remote.userAcceleration;
         intent.shake |= a[0]*a[0] + a[1]*a[1] + a[2]*a[2] > 1.69f;
     }
