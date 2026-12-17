@@ -452,6 +452,9 @@ elseif(MKW_PLATFORM_ANDROID)
     # older than the Cortex-A55/A75 run it too (the Snapdragon 835's Kryo 280 has no LSE atomics and
     # took SIGILL on ldadd); outline atomics still use LSE where the CPU has it, picked at run time.
     set(MKW_BASELINE_ARCH_FLAG -march=armv8-a -moutline-atomics)
+elseif(MKW_PLATFORM_TVOS)
+    # The runner CPU supports instructions such as LDAPRB that the A8 lacks.
+    set(MKW_BASELINE_ARCH_FLAG "-mcpu=${MKW_TVOS_CPU}")
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     set(MKW_BASELINE_ARCH_FLAG -mcpu=native)
 else()
