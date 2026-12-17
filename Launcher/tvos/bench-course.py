@@ -19,7 +19,13 @@ def runs(lines, target):
         elif samples is not None:
             match = re.search(r"\[vi\] fps ([\d.]+): game ([\d.]+) ms .*end_frame ([\d.]+) ms", line)
             if match:
-                samples.append(tuple(map(float, match.groups())))
+                # A sleep/resume gap spans many sampling periods. Discard
+                # that entire replay, including interruptions at its edges.
+                worst = re.search(r"worst frame ([\d.]+) ms", line)
+                if float(match[1]) == 0 or (worst and float(worst[1]) >= 10000):
+                    samples = None
+                else:
+                    samples.append(tuple(map(float, match.groups())))
 
 
 def main():
