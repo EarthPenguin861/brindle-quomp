@@ -7,9 +7,12 @@ int main() {
     SiriRemote::Buttons buttons;
     SiriRemote::Sample r;
     r.remote = true;
-    auto poll = [&](bool settings = false) { return buttons.Update(r, settings, settings); };
+    bool paused = false;
+    auto poll = [&](bool settings = false) {
+        return buttons.Update(r, settings, settings, [&] { return paused; });
+    };
     auto neutral = [](const auto& f) {
-        assert(f.game.remote && !f.game.menu && !f.game.playPause && !f.game.click && !f.game.touching);
+        assert(!f.exit && f.game.remote && !f.game.menu && !f.game.playPause && !f.game.click && !f.game.touching);
     };
     r.menu = true;
     for (int i = 0; i < 10; ++i) neutral(poll());
@@ -48,4 +51,24 @@ int main() {
     neutral(poll());
     r.playPause = true;
     assert(poll().game.playPause);
+    r.playPause = false;
+    r.menu = true;
+    neutral(poll());
+    paused = true;
+    neutral(poll());
+    r.menu = false;
+    assert(!poll().exit);
+    r.menu = true;
+    neutral(poll());
+    r.playPause = true;
+    auto chord = poll();
+    assert(chord.toggle && !chord.exit);
+    r.menu = r.playPause = false;
+    neutral(poll(true));
+    r.menu = true;
+    neutral(poll());
+    r.menu = false;
+    const auto quit = poll();
+    assert(quit.exit && !quit.game.menu);
+    neutral(poll());
 }

@@ -12,9 +12,11 @@ public:
         Sample game{};
         bool toggle = false;
         bool choose = false;
+        bool exit = false;
     };
 
-    Frame Update(const Sample& raw, bool settings, bool blocked) {
+    template<class PauseQuery>
+    Frame Update(const Sample& raw, bool settings, bool blocked, PauseQuery paused) {
         Frame out;
         out.game.remote = raw.remote;
         const bool released = !raw.click && !raw.playPause && !raw.menu && !raw.touching;
@@ -35,11 +37,14 @@ public:
             return out;
         }
         if (raw.menu) {
+            if (!menuDown) beganPaused = paused();
             menuDown = true;
             return out;
         }
         out.game = raw;
-        out.game.menu = menuDown;
+        // A held first press can never become an exit as the pause window opens.
+        out.exit = menuDown && beganPaused && paused();
+        out.game.menu = menuDown && !out.exit;
         menuDown = false;
         return out;
     }
@@ -47,6 +52,7 @@ public:
 private:
     bool waitForRelease = false;
     bool menuDown = false;
+    bool beganPaused = false;
 };
 
 } // namespace SiriRemote

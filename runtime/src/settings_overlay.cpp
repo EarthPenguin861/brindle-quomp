@@ -2,6 +2,7 @@
 #include "platform/siri_remote.h"
 #include "platform/tvos_buttons.h"
 #include "netplay/game_layout.h"
+#include "netplay/game_menus.h"
 #include "netplay_lobby.h"
 #include "netplay_ui.h"
 #include "settings_overlay.h"
@@ -2498,7 +2499,10 @@ static void DrawTvSettings() {
         r.touchX = static_cast<float>(vertical);
         r.touchY = static_cast<float>(horizontal);
     }
-    const auto frame = buttons.Update(r, g_topBarVisible, InputBindings::InputBlocked());
+    const auto frame = buttons.Update(r, g_topBarVisible, InputBindings::InputBlocked(), [] {
+        return GameMenus::PauseMenuOpen() && !GameMenus::YesNoWaiting();
+    });
+    if (frame.exit) ExitForAuroraWindowClose();
     VirtualRemote::SetTvRemote(frame.game);
     if (frame.toggle) SetTopBarVisible(!g_topBarVisible);
     if (!g_topBarVisible) {
