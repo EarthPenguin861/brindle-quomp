@@ -118,9 +118,15 @@ if (_aurora_dawn_provider STREQUAL "vendor")
       set(_aurora_dawn_patch_args
         PATCH_COMMAND ${CMAKE_COMMAND} -DDAWN_SOURCE_DIR=<SOURCE_DIR> -P "${_aurora_dawn_tvos_patches}")
     endif ()
+    # The binary release tag belongs to encounter/dawn-build. Use its Google source revision.
+    if (AURORA_DAWN_VERSION STREQUAL "v20260603.191052")
+      set(_dawn_ref "13abc3bc8ea2d3c2050f9e77a12d012108ceee24")
+    else ()
+      set(_dawn_ref "refs/tags/${AURORA_DAWN_VERSION}")
+    endif ()
     FetchContent_Declare(dawn
       ${_aurora_dawn_patch_args}
-      URL "https://github.com/google/dawn/archive/refs/tags/${AURORA_DAWN_VERSION}.tar.gz"
+      URL "https://github.com/google/dawn/archive/${_dawn_ref}.tar.gz"
       DOWNLOAD_EXTRACT_TIMESTAMP FALSE
       EXCLUDE_FROM_ALL
     )
