@@ -1,5 +1,5 @@
 #include "platform/apple_target.h"
-#include <SDL3/SDL_hints.h>
+#include "platform/tvos_app.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -1764,6 +1764,10 @@ int RuntimeMain(int argc, char** argv) {
 extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {
     return RuntimeMain(argc, argv);
 }
+#elif MKW_HOST_TVOS
+int main(int argc, char** argv) {
+    return RuntimeTvos::RunApplication(argc, argv, RuntimeMain);
+}
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
 // iOS has no plain main(): SDL runs UIApplicationMain and calls back into the game. The product
 // defines SDL_MAIN_HANDLED (so SDL does not provide main), which makes wiring this the port's job.
@@ -1772,11 +1776,6 @@ static int IosRuntimeMain(int argc, char** argv) {
     return RuntimeMain(argc, argv);
 }
 int main(int argc, char** argv) {
-#if MKW_HOST_TVOS
-    SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0");
-    SDL_SetHint(SDL_HINT_APPLE_TV_CONTROLLER_UI_EVENTS, "0");
-    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "ambient");
-#endif
     return SDL_RunApp(argc, argv, IosRuntimeMain, nullptr);
 }
 #else

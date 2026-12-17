@@ -70,7 +70,9 @@ std::filesystem::path ApplicationDataDirectory(std::string_view applicationName)
     }
 #elif defined(__APPLE__)
     if (const char* home = std::getenv("HOME"); home && *home) {
-#if TARGET_OS_IPHONE
+#if TARGET_OS_TV
+        return std::filesystem::path(home) / "Library" / "Caches" / applicationName;
+#elif TARGET_OS_IPHONE
         // Documents is the folder the Files app can reach, so logs and saves can be looked at (and
         // pulled off the device) without a cable.
         return std::filesystem::path(home) / "Documents" / applicationName;

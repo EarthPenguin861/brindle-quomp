@@ -407,6 +407,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/BtPassthrough.cmake")
 # a registration file is silently never compiled and never errors. The stale-glob
 # failure mode is worth far more than the milliseconds.
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
+if(MKW_PLATFORM_TVOS)
+    file(GLOB tvos_sources CONFIGURE_DEPENDS "src/platform/tvos/*.cpp")
+    set_source_files_properties(${tvos_sources} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+else()
+    list(FILTER SOURCES EXCLUDE REGEX "/src/platform/tvos/")
+endif()
 
 # The disc ID the game folder must carry: the translated code is baked in, so a build made from a
 # mod's patched code (projects/nsmbw/recomp-newer.yml, Newer is SMNE03) accepts that mod's disc;
