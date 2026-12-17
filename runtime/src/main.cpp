@@ -478,9 +478,6 @@ void InitializeProcessTranscript(int argc, char** argv) {
         std::lock_guard<std::mutex> lock(state.fileMutex);
         state.file << "[runtime] WiiCompiled "
                    << (setupVersion.empty() ? "version unknown" : setupVersion) << "\n";
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-        state.file << "[runtime] ios build: shoulder tilt + motion report\n";
-#endif
         state.file << "[runtime] process transcript started\n";
         state.file << "[runtime] pid=" << pid << "\n";
         state.file << "[runtime] argv=";

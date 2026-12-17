@@ -843,7 +843,7 @@ bool ReadKpadSample(uint32_t chan, KpadSample& sample) {
     }
     // Tilt from the shoulder buttons, for controllers whose motion the host cannot read (the iPad
     // build sees no DualShock gyro). Holding L1/R1 rolls the remote left/right, which is what the
-    // tilting platforms and the other motion-driven spots read; the rest pose keeps gravity on +Y.
+    // tilting platforms and the other motion-driven spots read; the rest pose keeps gravity on -Y.
     // Buttons win while held, so this works even after the gyro path starts delivering.
     {
         const bool rollLeft = aurora::sdl::GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
