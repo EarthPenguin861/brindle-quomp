@@ -2467,6 +2467,7 @@ void ReleaseControllers() noexcept {
 static void DrawTvSettings() {
     static bool chord = false, click = false, moved = false;
     static int row = 0;
+    constexpr int rowCount = 6;
     SiriRemote::Sample r{};
     SiriRemote::Poll(r);
     const bool combo = r.menu && r.playPause;
@@ -2480,7 +2481,7 @@ static void DrawTvSettings() {
         return;
     }
     const int direction = r.touchX > 0.55f ? -1 : r.touchX < -0.55f ? 1 : 0;
-    if (direction && !moved && !r.click) row = (row + direction + 4) % 4;
+    if (direction && !moved && !r.click) row = (row + direction + rowCount) % rowCount;
     moved = direction != 0;
     if (choose && !combo) {
         switch (row) {
@@ -2491,7 +2492,12 @@ static void DrawTvSettings() {
             break;
         case 1: SetVSync(!VSync()); break;
         case 2: SetFrameGraph(!g_frameGraph); break;
-        case 3: SetTopBarVisible(false); return;
+        case 3:
+            SetResolutionScale(g_resolutionScale == 1.0f ? 0.75f :
+                               g_resolutionScale == 0.75f ? 0.5f : 1.0f);
+            break;
+        case 4: SetDepthBlur(!DepthBlur()); break;
+        case 5: SetTopBarVisible(false); return;
         }
     }
     const auto size = ImGui::GetIO().DisplaySize;
@@ -2501,15 +2507,21 @@ static void DrawTvSettings() {
     ImGui::SetWindowFontScale(1.7f);
     ImGui::TextUnformatted("NSMBW settings");
     ImGui::Separator();
+    const char* resolution = g_resolutionScale == 1.0f ? "Resolution 480p" :
+                             g_resolutionScale == 0.75f ? "Resolution 360p" :
+                             g_resolutionScale == 0.5f ? "Resolution 240p" : "Resolution custom";
     const char* labels[] = {g_audioMuted ? "Sound off" : "Sound on",
                             VSync() ? "VSync on" : "VSync off",
-                            g_frameGraph ? "Frame graph on" : "Frame graph off", "Resume"};
-    for (int i = 0; i < 4; ++i) {
+                            g_frameGraph ? "Frame graph on" : "Frame graph off",
+                            resolution, DepthBlur() ? "Depth blur on" : "Depth blur off", "Resume"};
+    static_assert(sizeof(labels) / sizeof(labels[0]) == rowCount);
+    for (int i = 0; i < rowCount; ++i) {
         ImGui::TextColored(i == row ? ImVec4(1,.83f,.25f,1) : ImVec4(1,1,1,1),
                            "%s  %s", i == row ? ">" : " ", labels[i]);
     }
     ImGui::Separator();
     ImGui::TextDisabled("Touch up/down and click to select");
+    ImGui::TextDisabled("Menu + Play/Pause to close");
     ImGui::End();
 }
 #endif
