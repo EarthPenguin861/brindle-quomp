@@ -1,3 +1,5 @@
+#include "platform/apple_target.h"
+#include <SDL3/SDL_hints.h>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -1770,6 +1772,11 @@ static int IosRuntimeMain(int argc, char** argv) {
     return RuntimeMain(argc, argv);
 }
 int main(int argc, char** argv) {
+#if MKW_HOST_TVOS
+    SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0");
+    SDL_SetHint(SDL_HINT_APPLE_TV_CONTROLLER_UI_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "ambient");
+#endif
     return SDL_RunApp(argc, argv, IosRuntimeMain, nullptr);
 }
 #else

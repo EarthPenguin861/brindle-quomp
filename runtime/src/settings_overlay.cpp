@@ -1,3 +1,5 @@
+#include "platform/apple_target.h"
+#include "platform/siri_remote.h"
 #include "netplay/game_layout.h"
 #include "netplay_lobby.h"
 #include "netplay_ui.h"
@@ -1917,7 +1919,7 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         }
         // NSMBW: Escape is the game's + (its pause menus, Keybinds); here it only closes the F10 bar
         // or the quit prompt.
-        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_ESCAPE)) {
+        if (!MKW_HOST_TVOS && !g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_ESCAPE)) {
             if (g_exitPromptOpen) {
                 g_exitPromptOpen = false;
             } else if (g_topBarVisible) {
@@ -2460,6 +2462,58 @@ void ReleaseControllers() noexcept {
     if (queued) SDL_Delay(120);
 }
 
+#if MKW_HOST_TVOS
+// Use the same input block as the desktop settings bar.
+static void DrawTvSettings() {
+    static bool chord = false, click = false, moved = false;
+    static int row = 0;
+    SiriRemote::Sample r{};
+    SiriRemote::Poll(r);
+    const bool combo = r.menu && r.playPause;
+    const bool toggle = combo && !chord;
+    chord = combo;
+    const bool choose = r.click && !click;
+    click = r.click;
+    if (toggle) SetTopBarVisible(!g_topBarVisible);
+    if (!g_topBarVisible) {
+        moved = false;
+        return;
+    }
+    const int direction = r.touchX > 0.55f ? -1 : r.touchX < -0.55f ? 1 : 0;
+    if (direction && !moved && !r.click) row = (row + direction + 4) % 4;
+    moved = direction != 0;
+    if (choose && !combo) {
+        switch (row) {
+        case 0:
+            g_audioMuted = !g_audioMuted;
+            AudioBackend::Instance().SetMuted(g_audioMuted);
+            RuntimeConfigFile::SetAudioMuted(g_audioMuted);
+            break;
+        case 1: SetVSync(!VSync()); break;
+        case 2: SetFrameGraph(!g_frameGraph); break;
+        case 3: SetTopBarVisible(false); return;
+        }
+    }
+    const auto size = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos({size.x * .5f, size.y * .5f}, ImGuiCond_Always, {.5f, .5f});
+    ImGui::Begin("NSMBW settings", nullptr, ImGuiWindowFlags_AlwaysAutoResize |
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs);
+    ImGui::SetWindowFontScale(1.7f);
+    ImGui::TextUnformatted("NSMBW settings");
+    ImGui::Separator();
+    const char* labels[] = {g_audioMuted ? "Sound off" : "Sound on",
+                            VSync() ? "VSync on" : "VSync off",
+                            g_frameGraph ? "Frame graph on" : "Frame graph off", "Resume"};
+    for (int i = 0; i < 4; ++i) {
+        ImGui::TextColored(i == row ? ImVec4(1,.83f,.25f,1) : ImVec4(1,1,1,1),
+                           "%s  %s", i == row ? ">" : " ", labels[i]);
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("Touch up/down and click to select");
+    ImGui::End();
+}
+#endif
+
 void Draw() noexcept {
     // Wait for the frame worker's DONE phase: it has replayed the previous frame's ImGui draw lists
     // and started the next ImGui frame, so all overlay callers can now safely issue ImGui commands.
@@ -2479,7 +2533,11 @@ void Draw() noexcept {
     NetplayUi::Draw();
     DrawFpsOverlay();
     DrawBluetoothNotice();
+#if MKW_HOST_TVOS
+    DrawTvSettings();
+#else
     DrawTopBar();
+#endif
     DrawExitPrompt();
     controller_mapping_wizard::Draw();
     ApplyInputBlockState();

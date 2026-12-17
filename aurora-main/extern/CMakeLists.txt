@@ -237,7 +237,19 @@ if (AURORA_ENABLE_GX)
 
   if (NOT TARGET imgui)
     message(STATUS "aurora: Fetching imgui")
+    # The Apple TV HD's GPU cannot draw with a base vertex; see the patch script.
+    set(_aurora_imgui_patch_args "")
+    if (CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+        set(_aurora_imgui_tvos_patches "${CMAKE_CURRENT_LIST_DIR}/../cmake/patches/apply-imgui-wgpu-no-base-vertex.cmake")
+        include("${_aurora_imgui_tvos_patches}")
+        if (DEFINED FETCHCONTENT_SOURCE_DIR_IMGUI AND EXISTS "${FETCHCONTENT_SOURCE_DIR_IMGUI}")
+            aurora_imgui_apply_tvos_patches("${FETCHCONTENT_SOURCE_DIR_IMGUI}")
+        endif ()
+        set(_aurora_imgui_patch_args
+                PATCH_COMMAND ${CMAKE_COMMAND} -DIMGUI_SOURCE_DIR=<SOURCE_DIR> -P "${_aurora_imgui_tvos_patches}")
+    endif ()
     FetchContent_Declare(imgui
+      ${_aurora_imgui_patch_args}
       URL https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9b-docking.tar.gz
       URL_HASH SHA256=466fdef9b18de15f0bb6e288e3d00ffa3d82200ec458ce5e4f724a161d9528a5
       DOWNLOAD_EXTRACT_TIMESTAMP FALSE
