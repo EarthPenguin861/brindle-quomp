@@ -5,8 +5,8 @@
 # MKW_DATA_KEY repository secret. The finished, ad-hoc signed WiiCompiled.ipa contains the game,
 # so it is encrypted with the same key before it is published as the release `tvos-<run number>`;
 # Launcher/tvos/fetch-ipa.sh downloads and decrypts it on your own machine for atvloadly.
-name: NSMBW tvOS build
-run-name: tvOS build for ${{ inputs.cpu }} (game data ${{ inputs.game_data || 'bundled' }}${{ inputs.translated_slp && ', translated SLP' || '' }}${{ inputs.thin_lto && ', ThinLTO' || '' }}${{ inputs.pgo && inputs.pgo != 'off' && format(', PGO {0}', inputs.pgo) || '' }}${{ inputs.pgo == 'use' && inputs.pgo_profiles && inputs.pgo_profiles != '*.profraw' && format(' {0}', inputs.pgo_profiles) || '' }})
+name: quomp
+run-name: quomp ${{ github.run_number }}
 
 on:
   workflow_dispatch:
@@ -155,7 +155,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build NSMBW for tvOS
+      - name: Build
         run: |
           pgo=()
           case "${{ inputs.pgo }}" in
@@ -192,8 +192,8 @@ jobs:
           # fails, the encrypted parts are kept as a run artifact (next step).
           if ! gh release create "$tag" "$out"/WiiCompiled.ipa.enc.part-* \
             --target "${{ github.sha }}" \
-            --title "NSMBW tvOS build ${{ github.run_number }} (${{ inputs.cpu }}, game data ${{ inputs.game_data || 'bundled' }})" \
-            --notes "Encrypted WiiCompiled.ipa (built for ${{ inputs.cpu }}). Download and decrypt with: bash Launcher/tvos/fetch-ipa.sh KEY_FILE OUT_DIR $tag"; then
+            --title "quomp ${{ github.run_number }}" \
+            --notes "brindle ${{ github.run_number }}"; then
             echo "::warning::Could not publish release $tag; the encrypted IPA is attached to this run instead."
             echo "fallback=true" >> "$GITHUB_OUTPUT"
           fi
