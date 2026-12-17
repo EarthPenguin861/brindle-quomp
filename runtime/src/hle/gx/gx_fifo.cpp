@@ -62,6 +62,16 @@ static bool TryGetRawDirectFifoVertexSize(GXVtxFmt fmt, uint32_t& vertexSize) {
         return false;
     }
 
+    // Consecutive raw draws often share a layout. Its generation also changes on
+    // CP writes and display-list restores. Keep only the last successful stride.
+    static GXVtxFmt lastFmt = GX_MAX_VTXFMT;
+    static uint32_t lastGeneration = 0;
+    static uint32_t lastStride = 0;
+    if (fmt == lastFmt && g_hleGxState.vtxStateGeneration == lastGeneration) {
+        vertexSize = lastStride;
+        return true;
+    }
+
     for (int attr = 0; attr < 26; ++attr) {
         const GXAttrType type = g_hleGxState.vtxDesc[attr];
         if (type == GX_NONE) {
@@ -80,7 +90,13 @@ static bool TryGetRawDirectFifoVertexSize(GXVtxFmt fmt, uint32_t& vertexSize) {
         vertexSize += attrBytes;
     }
 
-    return vertexSize != 0;
+    if (vertexSize == 0) {
+        return false;
+    }
+    lastFmt = fmt;
+    lastGeneration = g_hleGxState.vtxStateGeneration;
+    lastStride = vertexSize;
+    return true;
 }
 
 static bool TrySubmitRawDirectFifoDraw(const uint8_t* packet, uint32_t packetBytes, GXPrimitive prim,
@@ -417,6 +433,25 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes) {
         return;
     }
     if (g_hleGxState.rawBegin) {
+        // Most guest FIFO stores fit entirely within this packet. Write the scalar
+        // straight into the packed vertex stream, including at unaligned offsets.
+        auto& s = g_hleGxState;
+        if ((sizeBytes == 4 || sizeBytes == 2 || sizeBytes == 1) && sizeBytes <= s.rawExpected - s.rawFilled) {
+            uint8_t* dst = s.rawPacket.data() + s.rawFilled;
+            if (sizeBytes == 4) {
+                BigEndian::Write32(dst, val);
+            } else if (sizeBytes == 2) {
+                BigEndian::Write16(dst, static_cast<uint16_t>(val));
+            } else {
+                *dst = static_cast<uint8_t>(val);
+            }
+            s.rawFilled += sizeBytes;
+            if (s.rawFilled == s.rawExpected) {
+                RawBeginFinish();
+            }
+            return;
+        }
+
         const uint32_t count = sizeBytes == 0 ? 4u : std::min<uint32_t>(sizeBytes, 4u);
         uint8_t bytes[4];
         for (uint32_t i = 0; i < count; ++i) {
