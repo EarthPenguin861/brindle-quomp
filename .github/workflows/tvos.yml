@@ -73,6 +73,8 @@ jobs:
       - name: Free disk space
         run: |
           df -h /
+          # Previous runner used about 4 GiB. Keep space for a full source build.
+          if [ "$(df -k / | awk 'NR == 2 {print $4}')" -ge 31457280 ]; then exit 0; fi
           selected=$(dirname "$(dirname "$(xcode-select -p)")")
           echo "Selected Xcode: $selected"
           # Other Xcode versions, simulator runtimes and the Android SDK are unused by a device build.

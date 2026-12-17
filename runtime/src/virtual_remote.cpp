@@ -86,6 +86,11 @@ bool g_keyboardOnAPort = false;
 std::array<Motion, PAD_MAX_CONTROLLERS> g_motion{};
 std::array<bool, PAD_MAX_CONTROLLERS> g_announced{};
 
+#if MKW_HOST_TVOS
+SiriRemote::Sample g_remote{};
+#endif
+uint32_t g_remotePort = PAD_MAX_CONTROLLERS;
+
 void RefreshPadsLocked() {
     const uint64_t now = SDL_GetTicksNS();
     if (g_padsReadNs != 0 && now - g_padsReadNs < kPadRefreshNs) {
@@ -95,6 +100,19 @@ void RefreshPadsLocked() {
     PADRead(g_pads.data());
     PadCombos::Apply(g_pads.data());  // combinations first: they take their members' own buttons
     InputBindings::Apply(g_pads.data());
+#if MKW_HOST_TVOS
+    SiriRemote::Poll(g_remote);
+    // Keep SDL port assignments intact. The remote uses the first spare channel.
+    g_remotePort = PAD_MAX_CONTROLLERS;
+    if (g_remote.remote) {
+        for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
+            if (g_pads[port].err != PAD_ERR_NONE) {
+                g_remotePort = port;
+                break;
+            }
+        }
+    }
+#endif
     g_keyboardOnAPort = false;
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         uint32_t count = 0;
@@ -519,7 +537,7 @@ void AnnounceLocked(uint32_t chan, bool pad) {
         return;
     }
     g_announced[chan] = true;
-    const char* source = "keyboard";
+    const char* source = chan == g_remotePort ? "Siri Remote" : "keyboard";
     if (pad) {
         const s32 index = PADGetIndexForPort(chan);
         SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
@@ -551,7 +569,7 @@ bool Present(uint32_t chan) {
     }
     std::lock_guard<std::mutex> lock(g_mutex);
     RefreshPadsLocked();
-    return chan == 0 || g_pads[chan].err == PAD_ERR_NONE;
+    return chan == 0 || chan == g_remotePort || g_pads[chan].err == PAD_ERR_NONE;
 }
 
 bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
@@ -561,7 +579,7 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
     std::lock_guard<std::mutex> lock(g_mutex);
     RefreshPadsLocked();
     const bool pad = g_pads[chan].err == PAD_ERR_NONE;
-    if (chan != 0 && !pad) {
+    if (chan != 0 && chan != g_remotePort && !pad) {
         return false;
     }
     AnnounceLocked(chan, pad);
@@ -588,30 +606,29 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
             intent.tilt = other.tilt;
         }
     };
-    if (chan == 0 && !g_keyboardOnAPort) {
+    if (!MKW_HOST_TVOS && chan == 0 && !g_keyboardOnAPort) {
         const Intent keyboard = KeyboardIntent();
         PromptStyle::NoteKeyboard(keyboard.buttons);  // the prompts show the keys
         merge(keyboard);
     }
-    if (chan == 0) {
 #if MKW_HOST_TVOS
-        SiriRemote::Sample remote{};
-        SiriRemote::Poll(remote);
-        if (remote.remote) {
-            // Held sideways with the touch surface at the left.
-            if (remote.touching) {
-                if (remote.touchY > 0.3f) intent.buttons |= kScreenLeft;
-                if (remote.touchY < -0.3f) intent.buttons |= kScreenRight;
-                if (remote.touchX > 0.3f) intent.buttons |= kScreenUp;
-                if (remote.touchX < -0.3f) intent.buttons |= kScreenDown;
-            }
-            if (remote.click) intent.buttons |= kWpadTwo;
-            if (remote.playPause) intent.buttons |= kWpadOne;
-            if (remote.menu) intent.buttons |= kWpadPlus;
-            const auto& a = remote.userAcceleration;
-            intent.shake |= a[0]*a[0] + a[1]*a[1] + a[2]*a[2] > 1.69f;
+    if (chan == g_remotePort && !(g_remote.menu && g_remote.playPause)) {
+        const auto& remote = g_remote;
+        // Held sideways with the touch surface at the left.
+        if (remote.touching) {
+            if (remote.touchY > 0.3f) intent.buttons |= kScreenLeft;
+            if (remote.touchY < -0.3f) intent.buttons |= kScreenRight;
+            if (remote.touchX > 0.3f) intent.buttons |= kScreenUp;
+            if (remote.touchX < -0.3f) intent.buttons |= kScreenDown;
         }
+        if (remote.click) intent.buttons |= kWpadTwo;
+        if (remote.playPause) intent.buttons |= kWpadOne;
+        if (remote.menu) intent.buttons |= kWpadPlus;
+        const auto& a = remote.userAcceleration;
+        intent.shake |= a[0]*a[0] + a[1]*a[1] + a[2]*a[2] > 1.69f;
+    }
 #endif
+    if (chan == 0) {
         Intent touch = TouchIntent();
         PromptStyle::NoteWiiRemote(PromptStyle::kTouchSource, touch.buttons);  // the on-screen remote is a Wii Remote
         if (padMotion) {
