@@ -119,6 +119,9 @@ int SDLCALL RunOnGameStack(int argc, char* argv[]) {
 int RunApplication(int argc, char** argv, EntryPoint entry) {
     // Use float TEV stages on the A8. Preserve explicit validation or comparison flags.
     setenv("AURORA_GFX_FLAGS", "fasttev", 0);
+    // One Metal pass for the game and UI when the drawable is compatible.
+    // An explicit NSMBW_DIRECT_PRESENT=0 keeps the snapshot path for comparisons.
+    setenv("NSMBW_DIRECT_PRESENT", "1", 0);
     g_launch.entry = entry;
     StartSampleProfilerFromEnvironment();
 
