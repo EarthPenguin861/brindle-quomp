@@ -1,6 +1,8 @@
 #pragma once
 
 #include "wii_remote_input.h"
+#include "platform/apple_target.h"
+#include "platform/siri_remote.h"
 
 #include <cstdint>
 
@@ -24,7 +26,7 @@
 // another input, such as LT/L2 and RT/R2.
 namespace VirtualRemote {
 #if MKW_HOST_TVOS
-void SelectPressed() noexcept;
+void SetTvRemote(const SiriRemote::Sample& sample) noexcept;
 #endif
 
 // True when `chan` should report a connected Wii Remote driven by a keyboard or gamepad.

@@ -1,0 +1,51 @@
+// Standalone: c++ -std=c++20 -Iruntime/include runtime/tests/tvos_buttons_tests.cpp
+#include "platform/tvos_buttons.h"
+#include <cassert>
+#include <initializer_list>
+
+int main() {
+    SiriRemote::Buttons buttons;
+    SiriRemote::Sample r;
+    r.remote = true;
+    auto poll = [&](bool settings = false) { return buttons.Update(r, settings, settings); };
+    auto neutral = [](const auto& f) {
+        assert(f.game.remote && !f.game.menu && !f.game.playPause && !f.game.click && !f.game.touching);
+    };
+    r.menu = true;
+    for (int i = 0; i < 10; ++i) neutral(poll());
+    r.playPause = true;
+    assert(poll().toggle);
+    assert(!poll(true).toggle);
+    r.playPause = false;
+    neutral(poll(true));
+    r.menu = false;
+    neutral(poll(true));
+    // Resume: the same click and touch can remain held after the overlay closes.
+    r.click = r.touching = true;
+    assert(poll(true).choose);
+    neutral(poll());
+    r.click = false;
+    neutral(poll());
+    r.touching = false;
+    neutral(poll());
+    r.click = true;
+    assert(poll().game.click);
+    r.click = false;
+    // Closing by chord, with either button released first.
+    for (bool menuFirst : {true, false}) {
+        r.menu = r.playPause = true;
+        assert(poll(true).toggle);
+        r.menu = !menuFirst;
+        r.playPause = menuFirst;
+        neutral(poll());
+        r.menu = r.playPause = false;
+        neutral(poll());
+    }
+    r.menu = true;
+    neutral(poll());
+    r.menu = false;
+    assert(poll().game.menu);
+    neutral(poll());
+    r.playPause = true;
+    assert(poll().game.playPause);
+}

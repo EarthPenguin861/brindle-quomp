@@ -88,7 +88,6 @@ std::array<bool, PAD_MAX_CONTROLLERS> g_announced{};
 
 #if MKW_HOST_TVOS
 SiriRemote::Sample g_remote{};
-std::atomic<uint64_t> g_selectUntil{0};
 #endif
 uint32_t g_remotePort = PAD_MAX_CONTROLLERS;
 
@@ -102,7 +101,6 @@ void RefreshPadsLocked() {
     PadCombos::Apply(g_pads.data());  // combinations first: they take their members' own buttons
     InputBindings::Apply(g_pads.data());
 #if MKW_HOST_TVOS
-    SiriRemote::Poll(g_remote);
     // Keep SDL port assignments intact. The remote uses the first spare channel.
     g_remotePort = PAD_MAX_CONTROLLERS;
     if (g_remote.remote) {
@@ -556,12 +554,9 @@ void AnnounceLocked(uint32_t chan, bool pad) {
 } // namespace
 
 #if MKW_HOST_TVOS
-void SelectPressed() noexcept {
-    // Software remotes can deliver both edges between two game polls.
-    if (!InputBindings::InputBlocked()) {
-        g_selectUntil.store(SDL_GetTicks() + 100, std::memory_order_relaxed);
-        RT_LOGF(RT_TAG_RUNTIME, "tvOS Select key received\n");
-    }
+void SetTvRemote(const SiriRemote::Sample& sample) noexcept {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_remote = sample;
 }
 #endif
 
@@ -628,12 +623,7 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         merge(keyboard);
     }
 #if MKW_HOST_TVOS
-    const auto selectPort = g_remotePort < PAD_MAX_CONTROLLERS ? g_remotePort : 0u;
-    if (chan == selectPort && !(g_remote.menu && g_remote.playPause) &&
-        SDL_GetTicks() < g_selectUntil.load(std::memory_order_relaxed)) {
-        intent.buttons |= kWpadTwo;
-    }
-    if (chan == g_remotePort && !(g_remote.menu && g_remote.playPause)) {
+    if (chan == (g_remotePort < PAD_MAX_CONTROLLERS ? g_remotePort : 0u)) {
         const auto& remote = g_remote;
         // Held sideways with the touch surface at the left.
         if (remote.touching) {

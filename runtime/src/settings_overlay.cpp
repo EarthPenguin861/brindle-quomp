@@ -1,5 +1,6 @@
 #include "platform/apple_target.h"
 #include "platform/siri_remote.h"
+#include "platform/tvos_buttons.h"
 #include "netplay/game_layout.h"
 #include "netplay_lobby.h"
 #include "netplay_ui.h"
@@ -95,6 +96,10 @@ const char* GraphicsApiDisplayName() {
 }
 
 bool g_topBarVisible = false;
+#if MKW_HOST_TVOS
+// Short tvOS key taps may begin and end in the same event batch.
+std::array<uint64_t, SDL_SCANCODE_COUNT> g_tvKeyUntil{};
+#endif
 bool g_exitPromptOpen = false;
 bool g_rumbleEnabled = RuntimeConfigFile::RumbleEnabled(true);
 int g_controllerPort = 0;
@@ -1878,8 +1883,9 @@ void HandleEvents(const AuroraEvent* events) noexcept {
             continue;
         }
 #if MKW_HOST_TVOS
-        if (IsToggleKey(ev->sdl, SDL_SCANCODE_RETURN)) {
-            VirtualRemote::SelectPressed();
+        if (ev->sdl.type == SDL_EVENT_KEY_DOWN && !ev->sdl.key.repeat) {
+            const auto code = static_cast<unsigned>(ev->sdl.key.scancode);
+            if (code < g_tvKeyUntil.size()) g_tvKeyUntil[code] = SDL_GetTicks() + 100;
         }
 #endif
         controller_mapping_wizard::HandleSdlEvent(ev->sdl);
@@ -2470,17 +2476,31 @@ void ReleaseControllers() noexcept {
 #if MKW_HOST_TVOS
 // Use the same input block as the desktop settings bar.
 static void DrawTvSettings() {
-    static bool chord = false, click = false, moved = false;
+    static SiriRemote::Buttons buttons;
+    static bool moved = false;
     static int row = 0;
     constexpr int rowCount = 6;
     SiriRemote::Sample r{};
     SiriRemote::Poll(r);
-    const bool combo = r.menu && r.playPause;
-    const bool toggle = combo && !chord;
-    chord = combo;
-    const bool choose = r.click && !click;
-    click = r.click;
-    if (toggle) SetTopBarVisible(!g_topBarVisible);
+    const auto now = SDL_GetTicks();
+    int count = 0;
+    const bool* keys = SDL_GetKeyboardState(&count);
+    const auto pressed = [&](SDL_Scancode code) {
+        return now < g_tvKeyUntil[code] || (keys && code < count && keys[code]);
+    };
+    r.click |= pressed(SDL_SCANCODE_RETURN);
+    r.menu |= pressed(SDL_SCANCODE_ESCAPE);
+    r.playPause |= pressed(SDL_SCANCODE_PAUSE);
+    const int vertical = pressed(SDL_SCANCODE_UP) - pressed(SDL_SCANCODE_DOWN);
+    const int horizontal = pressed(SDL_SCANCODE_LEFT) - pressed(SDL_SCANCODE_RIGHT);
+    if (vertical || horizontal) {
+        r.touching = true;
+        r.touchX = static_cast<float>(vertical);
+        r.touchY = static_cast<float>(horizontal);
+    }
+    const auto frame = buttons.Update(r, g_topBarVisible, InputBindings::InputBlocked());
+    VirtualRemote::SetTvRemote(frame.game);
+    if (frame.toggle) SetTopBarVisible(!g_topBarVisible);
     if (!g_topBarVisible) {
         moved = false;
         return;
@@ -2488,7 +2508,7 @@ static void DrawTvSettings() {
     const int direction = r.touchX > 0.55f ? -1 : r.touchX < -0.55f ? 1 : 0;
     if (direction && !moved && !r.click) row = (row + direction + rowCount) % rowCount;
     moved = direction != 0;
-    if (choose && !combo) {
+    if (frame.choose) {
         switch (row) {
         case 0:
             g_audioMuted = !g_audioMuted;
