@@ -23,6 +23,9 @@
 // trigger shakes, right stick tilts by default. F10 > Controller settings can bind tilt left/right to
 // another input, such as LT/L2 and RT/R2.
 namespace VirtualRemote {
+#if MKW_HOST_TVOS
+void SelectPressed() noexcept;
+#endif
 
 // True when `chan` should report a connected Wii Remote driven by a keyboard or gamepad.
 bool Present(uint32_t chan);

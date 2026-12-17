@@ -1877,6 +1877,11 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         if (ev->type != AURORA_SDL_EVENT) {
             continue;
         }
+#if MKW_HOST_TVOS
+        if (IsToggleKey(ev->sdl, SDL_SCANCODE_RETURN)) {
+            VirtualRemote::SelectPressed();
+        }
+#endif
         controller_mapping_wizard::HandleSdlEvent(ev->sdl);
         // The button prompts follow the input last used (prompt_style.h); the mute shortcut is a hotkey.
         if (!(g_muteHotkey != PAD_KEY_INVALID && ev->sdl.type == SDL_EVENT_KEY_DOWN &&

@@ -1,4 +1,7 @@
 #include "pipeline_cache.hpp"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include "clear.hpp"
 #include "../gx/pipeline.hpp"
@@ -805,7 +808,13 @@ INSERT INTO aurora_schema VALUES ({});)",
   ret = sqlite3_prepare_v3(g_pipelineCacheDb,
                            "SELECT hash, config, first_frame_used FROM pipeline_cache "
                            "WHERE type = ? AND config_version = ? "
-                           "ORDER BY first_frame_used ASC, rowid ASC",
+                           "ORDER BY first_frame_used ASC, rowid ASC"
+#if defined(__APPLE__) && TARGET_OS_TV
+                           // Keep cold Metal compilation bounded on A8. Later pipelines
+                           // are still compiled on demand and retained in the Dawn cache.
+                           " LIMIT 192"
+#endif
+                           ,
                            -1, SQLITE_PREPARE_PERSISTENT, &g_pipelineCacheLoadStmt, nullptr);
   if (ret != SQLITE_OK) {
     Log.error("Failed to prepare pipeline cache load statement: {}", sqlite3_errmsg(g_pipelineCacheDb));
