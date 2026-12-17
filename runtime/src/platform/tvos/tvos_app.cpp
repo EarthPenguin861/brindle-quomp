@@ -127,7 +127,7 @@ int RunApplication(int argc, char** argv, EntryPoint entry) {
     // controller. Without it SDL delivers the remote's presses as keys instead
     // (arrows, Select = Return, Menu = Escape, Play/Pause = Pause), which the
     // keyboard bindings and the settings bar already understand.
-    SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0");
+    SDL_SetHintWithPriority(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0", SDL_HINT_OVERRIDE);
     // Controller buttons must reach the game, never UIKit navigation (which
     // would send the app to the background on B / Menu).
     SDL_SetHint(SDL_HINT_APPLE_TV_CONTROLLER_UI_EVENTS, "0");

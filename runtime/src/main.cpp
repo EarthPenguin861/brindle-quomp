@@ -1676,6 +1676,14 @@ int RuntimeMain(int argc, char** argv) {
         RT_LOG(RT_TAG_RUNTIME) << "graphics adapter: " << GraphicsInfo::Name() << ", compatibility fixes "
                   << (auroraInfo.gpuCompatActive ? "on" : "off") << std::endl;
         aurora_set_frame_worker_wait_callback(ServiceGuestTimingDuringAuroraFrameWait);
+#if MKW_HOST_TVOS
+        if (const char* frame = std::getenv("NSMBW_CAPTURE_FRAME")) {
+            const auto number = std::strtoul(frame, nullptr, 10);
+            if (number && number < UINT32_MAX)
+                aurora_request_frame_capture(static_cast<uint32_t>(number),
+                                             (GetRunLogDirectory() / "frame.bmp").c_str());
+        }
+#endif
         GxGuestWrite::InstallAuroraHooks();
         AxfxReverbNative::Install();
         DisplaySettings::OnFrameBoundary(auroraInfo.windowSize.native_fb_width,

@@ -154,6 +154,38 @@ static void UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
     report[1] = (Uint8)((report[1] & ~1) | (ctx->m_bRumbleActive ? 1 : 0));
     return WriteOutput(ctx, report, size, false);
 }]==])
+
+  # iOS/tvOS: SDL runs the run loop for 2 microseconds per pump. A non-zero interval sleeps until
+  # a libdispatch timer fires, which took about 1.5 ms per call on a loaded two-core Apple TV HD
+  # (two calls per frame, on the game thread). Zero makes each call one non-blocking pass.
+  set(_uikit_events "${sdl_source_dir}/src/video/uikit/SDL_uikitevents.m")
+  if (EXISTS "${_uikit_events}")
+    _aurora_sdl3_replace("${_uikit_events}" "UIKit event pump does not block"
+[==[    const CFTimeInterval seconds = 0.000002;
+]==]
+[==[    /* WiiCompiled: see AuroraSDL3Patches.cmake. MKW_UIKIT_PUMP_BLOCK=1 restores SDL's interval. */
+    static CFTimeInterval seconds = -1.0;
+    if (seconds < 0.0) {
+        const char *block = SDL_getenv("MKW_UIKIT_PUMP_BLOCK");
+        seconds = (block && *block && *block != '0') ? 0.000002 : 0.0;
+    }
+]==])
+  endif ()
+
+  # The first-generation remote may report a localized product category.
+  # Use the same capability test as siri_remote_tvos.mm so SDL can't add it twice.
+  set(_mfi "${sdl_source_dir}/src/joystick/apple/SDL_mfijoystick.m")
+  if (EXISTS "${_mfi}")
+    _aurora_sdl3_replace("${_mfi}" "Reserve motion microgamepad for native remote"
+[==[    CheckControllerSiriRemote(controller, &device->is_siri_remote);]==]
+[==[#ifdef SDL_PLATFORM_TVOS
+    if (!controller.extendedGamepad && controller.microGamepad && controller.motion &&
+        !SDL_GetHintBoolean(SDL_HINT_TV_REMOTE_AS_JOYSTICK, true)) {
+        return false;
+    }
+#endif
+    CheckControllerSiriRemote(controller, &device->is_siri_remote);]==])
+  endif ()
 endfunction()
 
 # Script mode (FetchContent PATCH_COMMAND).
