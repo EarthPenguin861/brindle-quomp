@@ -12,8 +12,10 @@ int main() {
     SiriRemote::Sample r;
     r.remote = true;
     bool paused = false;
+    uint64_t now = 0;
     auto poll = [&](bool settings = false) {
-        return buttons.Update(r, settings, settings, [&] { return paused; });
+        now += 16;
+        return buttons.Update(r, settings, settings, now, [&] { return paused; });
     };
     auto neutral = [](const auto& f) {
         assert(!f.exit && f.game.remote && !f.game.menu && !f.game.playPause && !f.game.click && !f.game.touching);
@@ -54,17 +56,36 @@ int main() {
     assert(poll().game.menu);
     neutral(poll());
     r.playPause = true;
+    neutral(poll());
+    neutral(poll());
+    r.menu = true;
+    const auto reversed = poll();
+    assert(reversed.toggle);
+    neutral(reversed);
+    r.menu = r.playPause = false;
+    neutral(poll());
+    // A one-frame tap survives. Held Play still produces a continuous run.
+    r.playPause = true;
+    neutral(poll());
+    r.playPause = false;
+    assert(poll().game.playPause);
+    neutral(poll());
+    r.playPause = true;
+    neutral(poll());
+    neutral(poll());
+    assert(poll().game.playPause);
     assert(poll().game.playPause);
     r.playPause = false;
+    neutral(poll());
     r.menu = true;
     neutral(poll());
     paused = true;
     neutral(poll());
     r.menu = false;
     assert(!poll().exit);
-    r.menu = true;
-    neutral(poll());
     r.playPause = true;
+    for (int i = 0; i < 20; ++i) neutral(poll());
+    r.menu = true;
     auto chord = poll();
     assert(chord.toggle && !chord.exit);
     r.menu = r.playPause = false;
@@ -75,4 +96,11 @@ int main() {
     const auto quit = poll();
     assert(quit.exit && !quit.game.menu);
     neutral(poll());
+    paused = false;
+    r.playPause = true;
+    for (int i = 0; i <= 96; i += 16) {
+        neutral(buttons.Update(r, false, false, now + i, [&] { return paused; }, true));
+    }
+    r.menu = true;
+    assert(buttons.Update(r, false, false, now + 98, [&] { return paused; }, true).toggle);
 }

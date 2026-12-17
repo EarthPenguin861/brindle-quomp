@@ -2492,7 +2492,8 @@ static void DrawTvSettings() {
     };
     r.click |= pressed(SDL_SCANCODE_RETURN);
     r.menu |= pressed(SDL_SCANCODE_ESCAPE);
-    r.playPause |= pressed(SDL_SCANCODE_PAUSE);
+    const bool softwarePlay = !r.playPause && pressed(SDL_SCANCODE_PAUSE);
+    r.playPause |= softwarePlay;
     const int vertical = pressed(SDL_SCANCODE_UP) - pressed(SDL_SCANCODE_DOWN);
     const int horizontal = pressed(SDL_SCANCODE_LEFT) - pressed(SDL_SCANCODE_RIGHT);
     if (vertical || horizontal) {
@@ -2500,9 +2501,9 @@ static void DrawTvSettings() {
         r.touchX = static_cast<float>(vertical);
         r.touchY = static_cast<float>(horizontal);
     }
-    const auto frame = buttons.Update(r, g_topBarVisible, InputBindings::InputBlocked(), [] {
+    const auto frame = buttons.Update(r, g_topBarVisible, InputBindings::InputBlocked(), now, [] {
         return GameMenus::PauseMenuOpen() && !GameMenus::YesNoWaiting();
-    });
+    }, softwarePlay);
     if (frame.exit) ExitForAuroraWindowClose();
     VirtualRemote::SetTvRemote(frame.game);
     if (frame.toggle) SetTopBarVisible(!g_topBarVisible);
