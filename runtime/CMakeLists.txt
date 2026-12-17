@@ -408,6 +408,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/BtPassthrough.cmake")
 # failure mode is worth far more than the milliseconds.
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 if(MKW_PLATFORM_TVOS)
+    list(REMOVE_ITEM SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/guest_flat_memory.cpp")
     file(GLOB tvos_sources CONFIGURE_DEPENDS "src/platform/tvos/*.cpp")
     set_source_files_properties(${tvos_sources} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 else()

@@ -739,6 +739,7 @@ static inline void LinkAndPrefetchDlSuccessor(const DlScanCacheProbe& probe, uin
             MKW_PREFETCH(record + offset);
         }
     }
+    if (GuestFlat::RequiresCheckedAccess()) return;
     const uint8_t* nextList = MKW_FLAT_GUEST_BASE + slot->nextListAddr;
     for (uint32_t line = 0; line < slot->nextListLines; ++line) {
         MKW_PREFETCH(nextList + line * 64u);

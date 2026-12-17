@@ -6,6 +6,7 @@
 // executable/deferred-read pages are uncommitted or protected), while the HOST view is a plain
 // alias native runtime code (image loading, DVD reads, HLE, GX) writes through unchecked.
 #include <atomic>
+#include "platform/apple_target.h"
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -93,7 +94,9 @@ bool IsActive();
 #define MKW_GUEST_FLAT_FIXED_PAGE_SIZE 1
 #endif
 
-#if defined(MKW_GUEST_FLAT_FIXED_PAGE_SIZE)
+#if MKW_HOST_TVOS
+inline constexpr bool RequiresCheckedAccess() noexcept { return true; }
+#elif defined(MKW_GUEST_FLAT_FIXED_PAGE_SIZE)
 inline constexpr bool RequiresCheckedAccess() noexcept { return false; }
 #else
 // Const, set from the page size while the library initializes: a store through a flat guest pointer
