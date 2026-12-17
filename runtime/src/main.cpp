@@ -1493,6 +1493,7 @@ int RuntimeMain(int argc, char** argv) {
             deterministic != nullptr && std::string(deterministic) == "1") {
             DetClock::Enable();
         }
+#if !MKW_HOST_TVOS
         // Network play: the session settings turn deterministic mode on and feed every frame's
         // input from all players (netplay_session.h).
         // A restart out of a LAN room lands here: the session file names the players, and the NAND
@@ -1509,6 +1510,7 @@ int RuntimeMain(int argc, char** argv) {
             }
             NetplaySession::SetStallHandler(&NetplayUi::OnSessionStall);
         }
+#endif
         // Bluetooth passthrough: look for a USB Bluetooth adapter while the graphics start up. Knows by
         // now whether this run is a LAN session or deterministic, where it stays off.
         BtPassthrough::StartProbe();

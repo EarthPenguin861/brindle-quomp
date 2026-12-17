@@ -1883,7 +1883,7 @@ void HandleEvents(const AuroraEvent* events) noexcept {
               ev->sdl.key.scancode == static_cast<SDL_Scancode>(g_muteHotkey))) {
             PromptStyle::OnSdlEvent(ev->sdl);
         }
-        if (NetplayUi::HandleSdlEvent(ev->sdl)) {
+        if (!MKW_HOST_TVOS && NetplayUi::HandleSdlEvent(ev->sdl)) {
             continue;  // typing into Join's Direct Connection box
         }
         if (g_rebind.active && (IsToggleKey(ev->sdl, SDL_SCANCODE_BACKSPACE) ||
@@ -2530,7 +2530,7 @@ void Draw() noexcept {
     if (!StartupScreenVisible()) {
         DrawShaderCompilationStatus();
     }
-    NetplayUi::Draw();
+    if (!MKW_HOST_TVOS) NetplayUi::Draw();
     DrawFpsOverlay();
     DrawBluetoothNotice();
 #if MKW_HOST_TVOS

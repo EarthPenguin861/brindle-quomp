@@ -1,3 +1,4 @@
+#include "platform/apple_target.h"
 // hd_texture_pack.cpp - the Mods tab's HD Texture Pack: download, check, unpack, switch. See hd_texture_pack.h.
 #include "hd_texture_pack.h"
 
@@ -40,7 +41,7 @@ std::string DownloadFile(const std::string& url, const std::string& path);
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
-#else
+#elif !MKW_HOST_TVOS
 #include <spawn.h>
 #include <sys/wait.h>
 extern char** environ;
@@ -177,6 +178,10 @@ std::string HttpGet(const std::string& url, const fs::path& out) {
     }
     close();
     return file ? std::string() : "couldn't write " + RuntimeConfigFile::PathToUtf8(out);
+}
+#elif MKW_HOST_TVOS
+std::string HttpGet(const std::string&, const fs::path&) {
+    return "Texture pack downloads are unavailable on Apple TV";
 }
 #else
 // Linux: curl, else wget (as the updater does).
