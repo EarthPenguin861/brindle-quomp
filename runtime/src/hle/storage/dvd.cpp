@@ -1111,6 +1111,16 @@ extern "C" void DVDInit_8015EA1C()
 }
 PPC_NATIVE_OVERRIDE_VOID(801CAD30, DVDInit_8015EA1C, (), ());
 
+// 0x801D0CF0 -> DVDCheckDiskBca
+// The BCA lives in the disc's lead-in, which no host file extraction carries, and the translated
+// body spins on a DI completion flag that nothing sets (the game polls it forever after NW4R's EF
+// init). Answer the way an emulator does without a .bca file: no BCA on this disc.
+extern "C" int32_t DVDCheckDiskBca_801D0CF0()
+{
+    return 0;
+}
+PPC_NATIVE_OVERRIDE(801D0CF0, DVDCheckDiskBca_801D0CF0, int32_t, (), ());
+
 // FST-only DVD functions run translated so mods can override them safely.
 
 // 0x801CAB20 -> DVDReadPrio
