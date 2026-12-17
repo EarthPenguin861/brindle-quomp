@@ -84,6 +84,9 @@ int CreateSharedMemory(const char* name, size_t size, bool& sized) {
 #endif
 
 namespace GuestFlat {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+uint8_t* gFlatGuestBase = nullptr;
+#endif
 #if !defined(MKW_GUEST_FLAT_FIXED_PAGE_SIZE)
 // A host page larger than a Wii page can't carry per-Wii-page protection (see the header).
 extern const bool g_requiresCheckedAccess = [] {
