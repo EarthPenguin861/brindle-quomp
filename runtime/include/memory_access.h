@@ -445,6 +445,18 @@ MKW_MEMORY_FORCE_INLINE bool TryReadGuestScalar(uint32_t address, T& outValue) {
     return true;
 }
 
+#if MKW_HOST_TVOS
+// Every translated store on tvOS needs checked access. Share the sparse-page
+// and small-mapping checks instead of inlining them at each store site. Do
+// the store here too, so no value must stay live across the call.
+template <typename T>
+MKW_MEMORY_NO_INLINE inline bool TryWriteSparseScalar(uint32_t address, T value) {
+    uint8_t* ptr = nullptr;
+    if (!TryGetWritablePointerFast(address, sizeof(T), ptr)) return false;
+    return WriteResolvedScalar(ptr, 0, value);
+}
+#endif
+
 template <typename T>
 MKW_MEMORY_FORCE_INLINE bool TryWriteGuestScalar(uint32_t address, T value) {
     static_assert(sizeof(T) >= 1 && sizeof(T) <= kMaxFastScalarSize);
@@ -452,6 +464,16 @@ MKW_MEMORY_FORCE_INLINE bool TryWriteGuestScalar(uint32_t address, T value) {
     // its 4 KiB sub-pages are plain data; MKW's THP buffers share such a page with .text, which
     // used to force ~15% of total CPU through the cold path. The sparse sub-page tier below
     // keeps those stores native while the exact 4 KiB executable guards stay authoritative.
+#if MKW_HOST_TVOS
+    // The last page ends at UINT32_MAX, so a store contained in one page
+    // cannot wrap. For byte stores this test folds away entirely.
+    if ((address & kPageMask) > kPageSize - static_cast<uint32_t>(sizeof(T))) [[unlikely]]
+        return false;
+    const uintptr_t encodedBias = g_fullWritablePageBias[address >> kPageShift];
+    if (encodedBias == 0) [[unlikely]]
+        return TryWriteSparseScalar(address, value);
+    auto* ptr = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
+#else
     if (address > UINT32_MAX - static_cast<uint32_t>(sizeof(T) - 1u)) [[unlikely]]
         return false;
     const uint32_t coarsePage = address >> kPageShift;
@@ -465,6 +487,7 @@ MKW_MEMORY_FORCE_INLINE bool TryWriteGuestScalar(uint32_t address, T value) {
     } else if (!TryGetWritablePointerFast(address, sizeof(T), ptr)) [[unlikely]] {
         return false;
     }
+#endif
     if constexpr (sizeof(T) == 1) {
         *ptr = static_cast<uint8_t>(value);
     } else {
