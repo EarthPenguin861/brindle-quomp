@@ -890,7 +890,20 @@ struct PresentationJob {
   bool duplicated = false;
   // Whole display periods the group slid forward at encode time (late group).
   uint32_t slidPeriods = 0;
+#if defined(SDL_PLATFORM_TVOS)
+  // Only for synchronous Metal presentation. Keep the sealed source alive until Present.
+  std::optional<webgpu::PresentSource> directSource{};
+#endif
 };
+
+webgpu::Viewport presentation_viewport(uint32_t width, uint32_t height,
+                                      const webgpu::PresentSource& source) {
+  float aspect = 0.f;
+  if (window::get_present_aspect_ratio(aspect)) {
+    return webgpu::calculate_present_viewport_for_aspect(width, height, aspect);
+  }
+  return webgpu::calculate_present_viewport(width, height, source.size.width, source.size.height);
+}
 
 std::array<std::vector<std::shared_ptr<PresentationImage>>, gx::MaxInterpolatedFrames + 1>
     g_presentationImagePools;
@@ -999,12 +1012,27 @@ bool present_presentation_job(const PresentationJob& job) {
         };
         const auto pass = encoder.BeginRenderPass(&renderPassDescriptor);
         pass.SetPipeline(webgpu::g_CopyPipeline);
-        pass.SetBindGroup(0, job.image->bindGroup, 0, nullptr);
-        pass.SetViewport(0.f, 0.f,
-                         static_cast<float>(webgpu::g_graphicsConfig.surfaceConfiguration.width),
-                         static_cast<float>(webgpu::g_graphicsConfig.surfaceConfiguration.height),
-                         0.f, 1.f);
-        pass.Draw(3);
+        const auto& surface = webgpu::g_graphicsConfig.surfaceConfiguration;
+        const auto fullViewport = [&] {
+          pass.SetViewport(0.f, 0.f, static_cast<float>(surface.width), static_cast<float>(surface.height), 0.f, 1.f);
+        };
+#if defined(SDL_PLATFORM_TVOS)
+        if (job.directSource) {
+          const auto& source = *job.directSource;
+          const auto vp = presentation_viewport(surface.width, surface.height, source);
+          pass.SetBindGroup(0, source.bindGroup, 0, nullptr);
+          pass.SetViewport(vp.left, vp.top, vp.width, vp.height, vp.znear, vp.zfar);
+          pass.Draw(3);
+          // Keep the overlay at the full native size even when the game is letterboxed.
+          fullViewport();
+          imgui::render(pass);
+        } else
+#endif
+        {
+          pass.SetBindGroup(0, job.image->bindGroup, 0, nullptr);
+          fullViewport();
+          pass.Draw(3);
+        }
         pass.End();
         const auto encodeFinished = PresentClock::now();
         encodeDuration = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1389,14 +1417,7 @@ wgpu::BindGroup encode_presentation_snapshot(wgpu::CommandEncoder& encoder,
                                               bool includeImGui, bool metalfxEnabled,
                                               const wgpu::BindGroup* cachedMetalFXOutput = nullptr) {
   ZoneScoped;
-  auto viewport = webgpu::calculate_present_viewport(
-      image.texture.size.width, image.texture.size.height, presentSource.size.width,
-      presentSource.size.height);
-  float presentAspect = 0.f;
-  if (window::get_present_aspect_ratio(presentAspect)) {
-    viewport = webgpu::calculate_present_viewport_for_aspect(
-        image.texture.size.width, image.texture.size.height, presentAspect);
-  }
+  const auto viewport = presentation_viewport(image.texture.size.width, image.texture.size.height, presentSource);
   wgpu::BindGroup presentBindGroup = presentSource.bindGroup;
   wgpu::BindGroup newMetalFXOutput;
   if (cachedMetalFXOutput && *cachedMetalFXOutput) {
@@ -1715,17 +1736,36 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
       encoder = g_device.CreateCommandEncoder(&encoderDescriptor);
     }
   }
-  auto finalImage =
-      acquire_presentation_image(ctx.interpolatedFrameCount, ctx.snapshotWidth, ctx.snapshotHeight);
-  encode_presentation_snapshot(encoder, ctx.presentSource, *finalImage, true, ctx.metalfxEnabled,
-                               duplicatedMetalFXOutput ? &duplicatedMetalFXOutput : nullptr);
+  PresentationJob finalJob{};
+  finalJob.logicalFrame = ctx.logicalFrame;
+  finalJob.presentAt = slotPresentDeadline(ctx.interpolatedFrameCount);
+#if defined(SDL_PLATFORM_TVOS)
+  // With one native slot and synchronous presentation, the next ImGui frame cannot start
+  // before this one is displayed. Composite directly into the drawable to avoid writing and
+  // sampling an intermediate 1080p texture, and keep the game and UI in one Metal pass.
+  static const bool directPresent = [] {
+    const char* value = std::getenv("NSMBW_DIRECT_PRESENT");
+    return value && value[0] == '1' && value[1] == '\0';
+  }();
+  const auto& surface = webgpu::g_graphicsConfig.surfaceConfiguration;
+  if (directPresent && !ctx.interpolationActive && !ctx.metalfxEnabled && !frame_worker_requested() &&
+      webgpu::g_backendType == wgpu::BackendType::Metal && surface.format == wgpu::TextureFormat::BGRA8Unorm &&
+      surface.width == ctx.snapshotWidth && surface.height == ctx.snapshotHeight) {
+    static const bool logged = [] {
+      Log.info("Direct Metal presentation active");
+      return true;
+    }();
+    (void)logged;
+    finalJob.directSource = ctx.presentSource;
+  } else
+#endif
+  {
+    finalJob.image = acquire_presentation_image(ctx.interpolatedFrameCount, ctx.snapshotWidth, ctx.snapshotHeight);
+    encode_presentation_snapshot(encoder, ctx.presentSource, *finalJob.image, true, ctx.metalfxEnabled,
+                                 duplicatedMetalFXOutput ? &duplicatedMetalFXOutput : nullptr);
+  }
   auto pendingFrameCapture = encode_frame_capture(encoder, ctx.presentSource);
-  presentationJobs.push_back({
-      .image = std::move(finalImage),
-      .logicalFrame = ctx.logicalFrame,
-      .presentAt = slotPresentDeadline(ctx.interpolatedFrameCount),
-      .interpolated = false,
-  });
+  presentationJobs.push_back(std::move(finalJob));
   submitEncodedSlot(encoder);
 
   // A group that finished encoding past its anchor slides forward by whole display periods, never
