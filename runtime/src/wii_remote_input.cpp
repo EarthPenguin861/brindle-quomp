@@ -286,7 +286,9 @@ void EnsureSensors(SDL_Gamepad* gamepad, uint32_t port) {
         return;
     }
     bool allEnabled = true;
+    bool anySensor = false;
     for (SDL_SensorType sensor : {SDL_SENSOR_ACCEL, SDL_SENSOR_ACCEL_L}) {
+        anySensor = anySensor || aurora::sdl::GamepadHasSensor(gamepad, sensor);
         if (aurora::sdl::GamepadHasSensor(gamepad, sensor) && !aurora::sdl::SetGamepadSensorEnabled(gamepad, sensor, true)) {
             RT_LOG(RT_TAG_CONFIG) << "Wii Remote on port " << (port + 1)
                                   << ": could not enable an accelerometer: " << SDL_GetError() << std::endl;
@@ -295,6 +297,10 @@ void EnsureSensors(SDL_Gamepad* gamepad, uint32_t port) {
     }
     // Only remember the instance once every sensor is on, so a failed attempt
     // is retried on the next sample instead of leaving the accelerometer off.
+    RT_LOG(RT_TAG_CONFIG) << "Wii Remote on port " << (port + 1) << ": "
+                          << (anySensor ? "accelerometer found in SDL"
+                                        : "this controller exposes no accelerometer to SDL (no tilt or shake)")
+                          << std::endl;
     if (allEnabled) {
         g_sensorsEnabledFor[port] = id;
     }
@@ -834,6 +840,20 @@ bool ReadKpadSample(uint32_t chan, KpadSample& sample) {
     }
     if (RuntimeConfigFile::WiiAccelTraceEnabled(false)) {
         TraceSample(chan, sample, rawG, haveRaw, accepted);
+    }
+    // Tilt from the shoulder buttons, for controllers whose motion the host cannot read (the iPad
+    // build sees no DualShock gyro). Holding L1/R1 rolls the remote left/right, which is what the
+    // tilting platforms and the other motion-driven spots read; the rest pose keeps gravity on +Y.
+    // Buttons win while held, so this works even after the gyro path starts delivering.
+    {
+        const bool rollLeft = aurora::sdl::GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+        const bool rollRight = aurora::sdl::GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+        if (rollLeft != rollRight) {
+            constexpr float kTiltX = 0.6f;  // about 37 degrees of roll
+            sample.acc[0] = rollLeft ? -kTiltX : kTiltX;
+            sample.acc[2] = 0.0f;
+            sample.acc[1] = -std::sqrt(1.0f - kTiltX * kTiltX);
+        }
     }
 
     if (kind == Kind::RemoteWithClassic) {

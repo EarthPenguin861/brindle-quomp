@@ -476,6 +476,9 @@ void InitializeProcessTranscript(int argc, char** argv) {
         std::lock_guard<std::mutex> lock(state.fileMutex);
         state.file << "[runtime] WiiCompiled "
                    << (setupVersion.empty() ? "version unknown" : setupVersion) << "\n";
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        state.file << "[runtime] ios build: shoulder tilt + motion report\n";
+#endif
         state.file << "[runtime] process transcript started\n";
         state.file << "[runtime] pid=" << pid << "\n";
         state.file << "[runtime] argv=";
@@ -1758,6 +1761,16 @@ int RuntimeMain(int argc, char** argv) {
 // SDL's Android activity loads libmain.so and runs the game through its exported SDL_main.
 extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {
     return RuntimeMain(argc, argv);
+}
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+// iOS has no plain main(): SDL runs UIApplicationMain and calls back into the game. The product
+// defines SDL_MAIN_HANDLED (so SDL does not provide main), which makes wiring this the port's job.
+extern "C" int SDL_RunApp(int argc, char* argv[], int (*mainFunction)(int, char**), void* reserved);
+static int IosRuntimeMain(int argc, char** argv) {
+    return RuntimeMain(argc, argv);
+}
+int main(int argc, char** argv) {
+    return SDL_RunApp(argc, argv, IosRuntimeMain, nullptr);
 }
 #else
 int main(int argc, char** argv) {

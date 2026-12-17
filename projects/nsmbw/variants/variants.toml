@@ -17,6 +17,7 @@ region = "E"
 display_name = "New Super Mario Bros. Wii (USA rev 1)"
 address_map_block = "E1"
 main_dol_sha256 = "6d755ec24c395fee600a856a85785e0e99c0b7ecb680d573a6cdd1aa6f7beee7"
+alternate_dol_sha256 = ["166eb6b7cca21418e316a6cfbf1bfbf0a213eb8f6396d42126a1482bb764a955"]
 fst_size = 0x8B2C
 game_dir = "game"
 

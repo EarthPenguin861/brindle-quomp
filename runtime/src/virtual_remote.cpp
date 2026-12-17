@@ -1,3 +1,5 @@
+#include "platform/apple_target.h"
+#include "platform/siri_remote.h"
 #include "virtual_remote.h"
 
 #include "controller_button_names.h"
@@ -592,6 +594,24 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         merge(keyboard);
     }
     if (chan == 0) {
+#if MKW_HOST_TVOS
+        SiriRemote::Sample remote{};
+        SiriRemote::Poll(remote);
+        if (remote.remote) {
+            // Held sideways with the touch surface at the left.
+            if (remote.touching) {
+                if (remote.touchY > 0.3f) intent.buttons |= kScreenLeft;
+                if (remote.touchY < -0.3f) intent.buttons |= kScreenRight;
+                if (remote.touchX > 0.3f) intent.buttons |= kScreenUp;
+                if (remote.touchX < -0.3f) intent.buttons |= kScreenDown;
+            }
+            if (remote.click) intent.buttons |= kWpadTwo;
+            if (remote.playPause) intent.buttons |= kWpadOne;
+            if (remote.menu) intent.buttons |= kWpadPlus;
+            const auto& a = remote.userAcceleration;
+            intent.shake |= a[0]*a[0] + a[1]*a[1] + a[2]*a[2] > 1.69f;
+        }
+#endif
         Intent touch = TouchIntent();
         PromptStyle::NoteWiiRemote(PromptStyle::kTouchSource, touch.buttons);  // the on-screen remote is a Wii Remote
         if (padMotion) {

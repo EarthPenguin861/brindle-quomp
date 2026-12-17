@@ -104,7 +104,22 @@ if (_aurora_dawn_provider STREQUAL "vendor")
     endif ()
 
     include(FetchContent)
+    # tvOS: Dawn assumes every Apple TV GPU is Apple3+; make it query the GPU
+    # family so the A8 (Apple2) in the Apple TV HD gets the right toggles.
+    # PATCH_COMMAND does not run for a tree handed in through
+    # FETCHCONTENT_SOURCE_DIR_DAWN, so such a tree is patched here directly.
+    set(_aurora_dawn_patch_args "")
+    if (CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+      set(_aurora_dawn_tvos_patches "${CMAKE_CURRENT_LIST_DIR}/patches/apply-dawn-tvos-gpu-family.cmake")
+      include("${_aurora_dawn_tvos_patches}")
+      if (DEFINED FETCHCONTENT_SOURCE_DIR_DAWN AND EXISTS "${FETCHCONTENT_SOURCE_DIR_DAWN}")
+        aurora_dawn_apply_tvos_patches("${FETCHCONTENT_SOURCE_DIR_DAWN}")
+      endif ()
+      set(_aurora_dawn_patch_args
+        PATCH_COMMAND ${CMAKE_COMMAND} -DDAWN_SOURCE_DIR=<SOURCE_DIR> -P "${_aurora_dawn_tvos_patches}")
+    endif ()
     FetchContent_Declare(dawn
+      ${_aurora_dawn_patch_args}
       URL "https://github.com/google/dawn/archive/refs/tags/${AURORA_DAWN_VERSION}.tar.gz"
       DOWNLOAD_EXTRACT_TIMESTAMP FALSE
       EXCLUDE_FROM_ALL

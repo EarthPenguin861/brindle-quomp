@@ -1,7 +1,13 @@
 #include "metalfx.hpp"
 
 #import <Foundation/Foundation.h>
+#if TARGET_OS_IPHONE
+// iOS ships the IOSurface headers without the macOS umbrella header.
+#import <IOSurface/IOSurfaceRef.h>
+#import <IOSurface/IOSurfaceObjC.h>
+#else
 #import <IOSurface/IOSurface.h>
+#endif
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 

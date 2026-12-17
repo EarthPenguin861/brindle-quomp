@@ -6,6 +6,10 @@
 // executable/deferred-read pages are uncommitted or protected), while the HOST view is a plain
 // alias native runtime code (image loading, DVD reads, HLE, GX) writes through unchecked.
 #include <atomic>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -43,7 +47,16 @@ inline constexpr uintptr_t kFixedFlatGuestBase = 0x0000'0040'0000'0000ull;
 #error "guest_flat_memory.h has no fixed flat guest base chosen for this architecture"
 #endif
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+// iOS reserves an app's address space for it and does not promise any particular address is free at
+// build time, so the base is chosen once at launch (guest_flat_memory.cpp) and published here. The
+// translated code only ever calls MemoryInline::FlatRead32(offset), so this costs one extra load per
+// guest access on iOS and nothing on the platforms that keep the constant.
+extern uint8_t* gFlatGuestBase;
+#define MKW_FLAT_GUEST_BASE (GuestFlat::gFlatGuestBase)
+#else
 #define MKW_FLAT_GUEST_BASE (reinterpret_cast<uint8_t*>(GuestFlat::kFixedFlatGuestBase))
+#endif
 
 enum class Backing {
     Owned,

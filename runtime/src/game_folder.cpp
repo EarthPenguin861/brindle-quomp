@@ -596,6 +596,25 @@ bool EnsureConfigured() {
                 besideProblem.c_str());
     }
 #endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // The app carries its game inside the bundle (game/ beside the executable). There is no launcher
+    // on iOS to write dvd_root for it, and no file picker to ask with, so use it when it is there.
+    {
+        std::error_code besideError;
+        const fs::path besideDir = RuntimeConfigFile::ExecutableDirectory().value_or(fs::path{});
+        const fs::path beside = besideDir / fs::u8path(RuntimeProduct::Active().programGameFolder);
+        if (!besideDir.empty() && fs::is_directory(beside, besideError)) {
+            const fs::path found = Find(beside);
+            const fs::path root = found.empty() ? beside : found;
+            if (Check(root, nullptr).empty()) {
+                RuntimeConfigFile::UseDvdRootForThisRun(root);
+                RT_LOGF(RT_TAG_RUNTIME, "game folder: %s (inside the app)\n",
+                        RuntimeConfigFile::PathToUtf8(root).c_str());
+                return true;
+            }
+        }
+    }
+#endif
     const fs::path configured = Find(RuntimeConfigFile::ResolvedDvdRoot());
     if (!configured.empty() && Problem(configured).empty()) {
         return true;

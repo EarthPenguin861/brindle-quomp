@@ -28,6 +28,38 @@ endif()
 
 if(WIN32 AND MINGW AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     set(MKW_PLATFORM_WINDOWS TRUE)
+elseif(CMAKE_SYSTEM_NAME MATCHES "^(iOS|tvOS)$" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|ARM64)$")
+    set(MKW_PLATFORM_IOS TRUE)
+    if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+        set(MKW_PLATFORM_TVOS TRUE)
+        set(MKW_TVOS_CPU apple-a8 CACHE STRING "Apple TV CPU")
+        add_compile_options("-mcpu=${MKW_TVOS_CPU}")
+    endif()
+if(MKW_PLATFORM_TVOS)
+    # external_audio_tvos.mm talks to AVAudioSession.
+    enable_language(OBJCXX)
+    # Neither Dawn nor SDL3 publishes a tvOS package, and a host (macOS) build
+    # must never be picked up by find_package, so both are built from aurora's
+    # pinned sources. Plain cache defaults: an explicit -D still wins.
+    set(AURORA_DAWN_PROVIDER "vendor" CACHE STRING
+        "How to provide Dawn: auto, vendor (build from source), system (find_package/imported), package (download prebuilt)")
+    set(AURORA_SDL3_PROVIDER "vendor" CACHE STRING
+        "How to provide SDL3: auto, vendor (build from source), system (find_package/imported), or package (download prebuilt)")
+    set(MKW_TVOS_BUNDLE_IDENTIFIER "local.nsmbw.tvos" CACHE STRING
+        "CFBundleIdentifier of the tvOS app; must match the provisioning profile used to sign it")
+    # Dawn builds protobuf only for Tint's IR binary format (a fuzzing/debugging aid the
+    # renderer never uses). Cross-compiled, protobuf also needs a host protoc, so leave it out.
+    set(DAWN_BUILD_PROTOBUF OFF CACHE BOOL "" FORCE)
+    set(TINT_BUILD_IR_BINARY OFF CACHE BOOL "" FORCE)
+    # aurora's thread layer uses std::jthread/std::stop_token. The libc++ in Xcode 16 still
+    # ships them as experimental, so expose them; both are header-only over the libc++
+    # synchronization primitives tvOS has had since 14. Directory-scoped and set before
+    # aurora is added, so aurora and its dependencies see it too; newer libc++ ignores it.
+    add_compile_definitions(_LIBCPP_ENABLE_EXPERIMENTAL)
+endif()
+
+    # Everything the app needs must be inside the bundle: no dylibs to load at an @rpath.
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|arm64|ARM64)$")
     set(MKW_PLATFORM_MACOS TRUE)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
@@ -255,7 +287,7 @@ else()
         set(DAWN_ENABLE_VULKAN ON CACHE BOOL "" FORCE)
         set(DAWN_ENABLE_METAL OFF CACHE BOOL "" FORCE)
         set(TINT_BUILD_HLSL_WRITER ON CACHE BOOL "" FORCE)
-    elseif(MKW_PLATFORM_MACOS)
+    elseif(MKW_PLATFORM_MACOS OR MKW_PLATFORM_IOS)
         set(DAWN_ENABLE_D3D12 OFF CACHE BOOL "" FORCE)
         set(DAWN_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
         set(DAWN_ENABLE_METAL ON CACHE BOOL "" FORCE)
@@ -298,6 +330,24 @@ else()
     set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
     # Isolate aurora build products to a subdirectory under the main build dir.
     add_subdirectory(${MKW_AURORA_DIR} ${CMAKE_BINARY_DIR}/aurora-build EXCLUDE_FROM_ALL)
+
+    if(MKW_PLATFORM_IOS)
+        # SDL's iOS joystick backend declares the controller's accelerometer but never turns it on.
+        # DualShock 4 and DualSense require manual activation on iOS, so motion stays dormant and
+        # the game gets no tilt or shake. Activate it as the controller opens.
+        set(MKW_SDL_MFI "${CMAKE_BINARY_DIR}/_deps/sdl-src/src/joystick/apple/SDL_mfijoystick.m")
+        if(EXISTS "${MKW_SDL_MFI}")
+            file(READ "${MKW_SDL_MFI}" _mkw_mfi)
+            if(NOT _mkw_mfi MATCHES "sensorsRequireManualActivation")
+                string(REPLACE
+                    "            if (motion && motion.hasRotationRate) {"
+                    "            if (motion && motion.sensorsRequireManualActivation) {\n                motion.sensorsActive = YES;\n            }\n            if (motion && motion.hasRotationRate) {"
+                    _mkw_mfi "${_mkw_mfi}")
+                file(WRITE "${MKW_SDL_MFI}" "${_mkw_mfi}")
+                message(STATUS "ios: SDL controller motion activated at connect")
+            endif()
+        endif()
+    endif()
     set(CMAKE_DISABLE_PRECOMPILE_HEADERS OFF)
 
     # Keep upstream Aurora split: several sources intentionally use file-local
@@ -362,6 +412,11 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 # mod's patched code (projects/nsmbw/recomp-newer.yml, Newer is SMNE03) accepts that mod's disc;
 # src/product/base_product.cpp names the game and the disc it needs from it.
 set(NSMBW_GAME_ID "SMNE01" CACHE STRING "Disc ID (boot.bin) of the game this build was translated for")
+# Compiled on its own: inside a unity group the body after its own header include is dropped by the
+# translation unit's conditional structure, which leaves GuestFlat::gFlatGuestBase undefined.
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/guest_flat_memory.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/product/base_product.cpp" PROPERTIES
     COMPILE_DEFINITIONS "NSMBW_GAME_ID=\"${NSMBW_GAME_ID}\"")
 if(MKW_PLATFORM_MACOS)
@@ -374,6 +429,12 @@ if(MKW_PLATFORM_MACOS)
         enable_language(ASM)
         list(APPEND SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/platform/macos/co_switch.S")
     endif()
+elseif(MKW_PLATFORM_IOS)
+    # iOS keeps the portable mmap implementation (the Mach VM one is macOS only) and borrows the
+    # same AArch64 context-switch backend as Apple Silicon.
+    list(REMOVE_ITEM SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/guest_flat_memory_macos.cpp")
+    enable_language(ASM)
+    list(APPEND SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/platform/macos/co_switch.S")
 else()
     list(REMOVE_ITEM SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/guest_flat_memory_macos.cpp")
     if(MKW_PLATFORM_ANDROID)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,6 +59,22 @@ int CreateSharedMemory(const char* name, size_t size, bool& sized) {
         sized = true;
     }
     return ashmem;
+#elif defined(__APPLE__)
+    // Darwin has no memfd_create, and iOS denies POSIX shared-memory objects (shm_open returns
+    // EPERM inside the app sandbox). A file in the app's own temporary directory is mapped more
+    // than once and unlinked immediately: anonymous, private to the process, released with the last
+    // mapping - the same contract memfd_create gives on Linux.
+    (void)size;
+    const char* tempDirectory = std::getenv("TMPDIR");
+    char path[PATH_MAX];
+    std::snprintf(path, sizeof(path), "%s/wiicompiled-guest-XXXXXX",
+                  tempDirectory != nullptr && *tempDirectory != '\0' ? tempDirectory : "/tmp");
+    const int fd = mkstemp(path);
+    if (fd >= 0) {
+        unlink(path);
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+    return fd;
 #else
     (void)size;
     return memfd_create(name, MFD_CLOEXEC);
@@ -295,6 +312,22 @@ void EnsureReservation() {
             "The flat guest reservation did not land on the fixed base the translated code was "
             "compiled against.");
     }
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    // No fixed base on iOS: the app's address space is smaller than the desktop one and none of the
+    // desktop addresses are guaranteed free. Take the reservation wherever the kernel puts it and
+    // publish that address; every translated access reads it through MKW_FLAT_GUEST_BASE.
+    const uint64_t size = kGuestSpaceSize + kAllocationGranularity;
+    void* reserved = mmap(nullptr, static_cast<size_t>(size), kProtNone,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (reserved == MAP_FAILED) {
+        std::ostringstream oss;
+        oss << "Unable to reserve the flat guest address space on iOS (" << std::strerror(errno)
+            << "). The app is out of address space before the game has started.";
+        throw std::runtime_error(oss.str());
+    }
+    gFlatGuestBase = static_cast<uint8_t*>(reserved);
+    g_base = gFlatGuestBase;
+    return;
 #else
     void* requested = reinterpret_cast<void*>(kFixedFlatGuestBase);
 

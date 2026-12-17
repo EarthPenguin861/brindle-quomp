@@ -14,6 +14,7 @@
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <TargetConditionals.h>
 #include <pwd.h>
 #endif
 
@@ -69,7 +70,13 @@ std::filesystem::path ApplicationDataDirectory(std::string_view applicationName)
     }
 #elif defined(__APPLE__)
     if (const char* home = std::getenv("HOME"); home && *home) {
+#if TARGET_OS_IPHONE
+        // Documents is the folder the Files app can reach, so logs and saves can be looked at (and
+        // pulled off the device) without a cable.
+        return std::filesystem::path(home) / "Documents" / applicationName;
+#else
         return std::filesystem::path(home) / "Library" / "Application Support" / applicationName;
+#endif
     }
     if (const passwd* user = getpwuid(getuid()); user && user->pw_dir && *user->pw_dir) {
         return std::filesystem::path(user->pw_dir) / "Library" / "Application Support" / applicationName;

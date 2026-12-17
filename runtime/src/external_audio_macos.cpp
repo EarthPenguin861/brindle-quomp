@@ -1,5 +1,18 @@
 #if defined(__APPLE__)
 
+#include <TargetConditionals.h>
+
+#if TARGET_OS_IPHONE
+// iOS exposes no Core Audio process-object graph to query who else is playing, so the runtime
+// reports "nothing playing" and the game's music is left alone.
+#include "external_audio_macos.h"
+
+namespace MusicAttenuation {
+MacOSAudioStatus QueryMacOSExternalAudio() noexcept { return {}; }
+} // namespace MusicAttenuation
+
+#else
+
 #include "external_audio_macos.h"
 
 #include <CoreAudio/CoreAudio.h>
@@ -85,3 +98,5 @@ MacOSAudioStatus QueryMacOSExternalAudio() noexcept {
 } // namespace MusicAttenuation
 
 #endif
+
+#endif // !TARGET_OS_IPHONE

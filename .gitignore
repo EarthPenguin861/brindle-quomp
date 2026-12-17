@@ -93,3 +93,7 @@ address-map.txt
 *.rvz
 *.map
 DATA/
+
+__pycache__/
+runtime/assets/
+Assets/

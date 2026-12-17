@@ -80,7 +80,7 @@ def check_disc(root: Path, variant: dict, known: dict) -> bytes:
         sys.exit(f"this is {game_id} revision {revision}{hint}; "
                  f"the port needs New Super Mario Bros. Wii {want}")
     dol = (root / "sys" / "main.dol").read_bytes()
-    if hashlib.sha256(dol).hexdigest() != variant["main_dol_sha256"]:
+    if hashlib.sha256(dol).hexdigest() not in (variant["main_dol_sha256"], *variant.get("alternate_dol_sha256", [])):
         sys.exit(f"sys/main.dol differs from the clean {want} executable (modified game?)")
     fst = struct.unpack_from(">I", (root / "sys" / "boot.bin").read_bytes(), 0x428)[0] * 4
     if "fst_size" in variant and fst != variant["fst_size"]:
