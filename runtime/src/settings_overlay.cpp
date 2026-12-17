@@ -195,7 +195,8 @@ std::atomic_bool g_bootShadersReady = false;
 bool g_bootShaderNotice = false;
 Clock::time_point g_bootShaderWaitStart{};
 constexpr uint32_t kBootShaderNoticeThreshold = 100;
-constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
+// Do not hide the title behind background compilation on the two-core HD.
+constexpr auto kBootShaderWaitLimit = MKW_HOST_TVOS ? std::chrono::seconds(12) : std::chrono::minutes(3);
 
 // Render heights: 1x is 480 lines in every aspect (DisplaySettings), the width follows the aspect.
 constexpr std::array<ResolutionItem, 10> kResolutions = {{

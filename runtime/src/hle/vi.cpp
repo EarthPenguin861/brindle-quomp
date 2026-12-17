@@ -637,6 +637,14 @@ void LogSceneChanges() {
     }
     RT_LOGF(RT_TAG_VI, "scene -> 0x%03X %s (frame %u)\n", now, name,
             s_presentedXfbFrames.load(std::memory_order_relaxed));
+    // Match FPS windows to the actual course, even when attract mode shuffles stages.
+    // dInfo_c::m_startGameInfo stores the loaded world and course at +0xE/+0xF.
+    uint32_t course = 0;
+    if (now == 5 && std::getenv("NSMBW_LOG_FPS") && Memory::TryRead32(0x80315B90u + 12, course)) {
+        const unsigned world = (course >> 8) & 255u;
+        const unsigned level = course & 255u;
+        RT_LOGF(RT_TAG_VI, "loaded course %u-%u\n", world + 1, level < 9 ? level + 1 : level);
+    }
 }
 
 void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool serviceAurora) {
