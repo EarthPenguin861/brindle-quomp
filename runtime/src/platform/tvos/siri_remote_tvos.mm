@@ -1,8 +1,7 @@
 // Reads the Siri Remote through the GameController framework (see platform/siri_remote.h).
 //
-// SDL is told not to open the remote as a joystick (tvos_app.cpp), so its presses keep arriving as
-// keys; this file only polls the remote's motion, buttons and touch surface for the wheel mode.
-// Polled from PADRead on the game thread, which on tvOS is the main thread.
+// The overlay polls once per frame on the guest thread, combines these
+// samples with tvOS key taps, then passes gameplay input to VirtualRemote.
 
 #include "platform/apple_target.h"
 

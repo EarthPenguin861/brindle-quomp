@@ -89,7 +89,14 @@ std::array<bool, PAD_MAX_CONTROLLERS> g_announced{};
 #if MKW_HOST_TVOS
 SiriRemote::Sample g_remote{};
 #endif
-uint32_t g_remotePort = PAD_MAX_CONTROLLERS;
+
+int PadPortLocked(uint32_t channel) {
+#if MKW_HOST_TVOS
+    return SiriRemote::PadPort(channel, g_remote.remote);
+#else
+    return static_cast<int>(channel);
+#endif
+}
 
 void RefreshPadsLocked() {
     const uint64_t now = SDL_GetTicksNS();
@@ -100,18 +107,6 @@ void RefreshPadsLocked() {
     PADRead(g_pads.data());
     PadCombos::Apply(g_pads.data());  // combinations first: they take their members' own buttons
     InputBindings::Apply(g_pads.data());
-#if MKW_HOST_TVOS
-    // Keep SDL port assignments intact. The remote uses the first spare channel.
-    g_remotePort = PAD_MAX_CONTROLLERS;
-    if (g_remote.remote) {
-        for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
-            if (g_pads[port].err != PAD_ERR_NONE) {
-                g_remotePort = port;
-                break;
-            }
-        }
-    }
-#endif
     g_keyboardOnAPort = false;
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         uint32_t count = 0;
@@ -536,14 +531,14 @@ void ApplyMotion(Motion& motion, const Intent& intent, WiiRemoteInput::KpadSampl
     }
 }
 
-void AnnounceLocked(uint32_t chan, bool pad) {
+void AnnounceLocked(uint32_t chan, int port, bool pad) {
     if (g_announced[chan]) {
         return;
     }
     g_announced[chan] = true;
-    const char* source = chan == g_remotePort ? "Siri Remote" : "keyboard";
+    const char* source = port < 0 ? "Siri Remote" : "keyboard";
     if (pad) {
-        const s32 index = PADGetIndexForPort(chan);
+        const s32 index = PADGetIndexForPort(port);
         SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
         const char* name = gamepad != nullptr ? aurora::sdl::GetGamepadName(gamepad) : nullptr;
         source = name != nullptr ? name : g_keyboardOnAPort ? "keyboard (settings bindings)" : "controller";
@@ -556,6 +551,10 @@ void AnnounceLocked(uint32_t chan, bool pad) {
 #if MKW_HOST_TVOS
 void SetTvRemote(const SiriRemote::Sample& sample) noexcept {
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (sample.remote != g_remote.remote) {
+        g_announced.fill(false);
+        g_motion = {};
+    }
     g_remote = sample;
 }
 #endif
@@ -580,7 +579,8 @@ bool Present(uint32_t chan) {
     }
     std::lock_guard<std::mutex> lock(g_mutex);
     RefreshPadsLocked();
-    return chan == 0 || chan == g_remotePort || g_pads[chan].err == PAD_ERR_NONE;
+    const int port = PadPortLocked(chan);
+    return chan == 0 || (port >= 0 && g_pads[port].err == PAD_ERR_NONE);
 }
 
 bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
@@ -589,23 +589,24 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
     }
     std::lock_guard<std::mutex> lock(g_mutex);
     RefreshPadsLocked();
-    const bool pad = g_pads[chan].err == PAD_ERR_NONE;
-    if (chan != 0 && chan != g_remotePort && !pad) {
+    const int port = PadPortLocked(chan);
+    const bool pad = port >= 0 && g_pads[port].err == PAD_ERR_NONE;
+    if (chan != 0 && !pad) {
         return false;
     }
-    AnnounceLocked(chan, pad);
+    AnnounceLocked(chan, port, pad);
     Intent intent;
     bool padMotion = false;
     if (pad) {
         if (!g_remoteBindingsLoaded) {
             LoadRemoteBindingsLocked();
         }
-        const s32 padIndex = PADGetIndexForPort(chan);
+        const s32 padIndex = PADGetIndexForPort(port);
         SDL_Gamepad* padGamepad = padIndex >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(padIndex)) : nullptr;
-        intent = PadIntent(chan, g_pads[chan], padGamepad);
-        AddComboActions(PadCombos::Actions(chan), intent);
+        intent = PadIntent(port, g_pads[port], padGamepad);
+        AddComboActions(PadCombos::Actions(port), intent);
         PromptStyle::NoteController(chan, intent.buttons);  // the prompts show this controller's buttons
-        padMotion = ApplyControllerMotion(chan, intent);
+        padMotion = ApplyControllerMotion(port, intent);
     }
     if (chan == 0) {
         g_p1ControllerMotion.store(padMotion, std::memory_order_relaxed);
@@ -623,7 +624,7 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         merge(keyboard);
     }
 #if MKW_HOST_TVOS
-    if (chan == (g_remotePort < PAD_MAX_CONTROLLERS ? g_remotePort : 0u)) {
+    if (chan == 0) {
         const auto& remote = g_remote;
         // Held sideways with the touch surface at the left.
         if (remote.touching) {
@@ -637,7 +638,7 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         if (remote.menu) intent.buttons |= kWpadPlus;
         // With the touch surface at the left, raising that end makes gravity.y negative.
         const float sine = std::clamp(-remote.gravity[1], -1.0f, 1.0f);
-        intent.tilt = NormalizeTilt(std::asin(sine) * 57.29578f);
+        if (remote.remote) intent.tilt = NormalizeTilt(std::asin(sine) * 57.29578f);
         const auto& a = remote.userAcceleration;
         intent.shake |= a[0]*a[0] + a[1]*a[1] + a[2]*a[2] > 1.69f;
     }

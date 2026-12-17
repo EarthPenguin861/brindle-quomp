@@ -4,6 +4,10 @@
 #include <initializer_list>
 
 int main() {
+    for (unsigned chan = 0; chan < 4; ++chan) {
+        assert(SiriRemote::PadPort(chan, false) == static_cast<int>(chan));
+        assert(SiriRemote::PadPort(chan, true) == static_cast<int>(chan) - 1);
+    }
     SiriRemote::Buttons buttons;
     SiriRemote::Sample r;
     r.remote = true;

@@ -20,4 +20,10 @@ struct Sample {
     float touchY = 0.0f;               // -1 (bottom) .. 1 (top)
 };
 void Poll(Sample& sample) noexcept;
+
+// Keep SDL ports stable for their mappings, motion and button combinations.
+// The motion remote occupies Wii channel zero only while connected.
+constexpr int PadPort(uint32_t channel, bool remoteConnected) noexcept {
+    return static_cast<int>(channel) - (remoteConnected ? 1 : 0);
+}
 }

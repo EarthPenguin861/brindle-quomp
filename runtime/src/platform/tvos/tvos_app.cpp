@@ -124,11 +124,8 @@ int RunApplication(int argc, char** argv, EntryPoint entry) {
 
     // Hints read when SDL brings up its subsystems inside aurora_initialize.
     //
-    // The Siri Remote must not occupy a controller slot: as a joystick it would
-    // be enumerated first and take GameCube port 1 from the player's real
-    // controller. Without it SDL delivers the remote's presses as keys instead
-    // (arrows, Select = Return, Menu = Escape, Play/Pause = Pause), which the
-    // keyboard bindings and the settings bar already understand.
+    // VirtualRemote reserves Wii player 1 for the motion remote. Keep it
+    // out of SDL's pad list to avoid giving it a second player.
     SDL_SetHintWithPriority(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0", SDL_HINT_OVERRIDE);
     // Controller buttons must reach the game, never UIKit navigation (which
     // would send the app to the background on B / Menu).
