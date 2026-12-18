@@ -2142,8 +2142,11 @@ static const CachedIndexTemplate& cached_index_template(GXPrimitive prim, u16 vt
   // Topology expansion is immutable for a primitive/count pair.
   constexpr size_t CacheSize = 256;
   static std::array<CachedIndexTemplate, CacheSize> cache{};
-  const u32 key = (static_cast<u32>(underlying(prim)) << 16) | vtxCount;
-  auto& entry = cache[(key ^ (key >> 9)) & (CacheSize - 1)];
+  // Primitive opcodes are multiples of eight. Mix their distinguishing
+  // bits into the slot so alternating quads and strips of equal size hit.
+  const u32 topology = static_cast<u32>(underlying(prim)) >> 3;
+  const u32 key = vtxCount ^ (vtxCount >> 8) ^ (topology * 37u);
+  auto& entry = cache[key & (CacheSize - 1)];
   if (entry.valid && entry.prim == prim && entry.vtxCount == vtxCount) LIKELY {
     return entry;
   }
@@ -2153,23 +2156,6 @@ static const CachedIndexTemplate& cached_index_template(GXPrimitive prim, u16 vt
   entry.vtxCount = vtxCount;
   entry.indexCount = prepare_idx_template(entry.indices, prim, vtxCount);
   return entry;
-}
-
-static IndexBuffer handle_draw_idx_buf;
-
-static ArrayRef<u16> offset_index_template(const CachedIndexTemplate& indexTemplate,
-                                           u16 vtxStart) {
-  // Grow-only: resizing down and back up made every merge zero-fill the buffer before the transform immediately overwrote it.
-  const size_t count = indexTemplate.indices.size();
-  if (handle_draw_idx_buf.size() < count) {
-    handle_draw_idx_buf.resize(count);
-  }
-  const u16* src = indexTemplate.indices.data();
-  u16* dst = handle_draw_idx_buf.data();
-  for (size_t i = 0; i < count; ++i) {
-    dst[i] = static_cast<u16>(src[i] + vtxStart);
-  }
-  return {dst, count};
 }
 
 struct CachedPipelineState {
@@ -2239,10 +2225,9 @@ static const CachedPipelineState& resolve_pipeline_state(GXPrimitive prim, GXVtx
   return state;
 }
 
-static bool admit_draw(GXPrimitive prim, GXVtxFmt fmt, u16 count, uint32_t vertexBytes, bool merged = false) {
+static bool admit_draw(GXPrimitive prim, GXVtxFmt fmt, u16 count, uint32_t vertexBytes) {
   const auto& indexTemplate = cached_index_template(prim, count);
   gfx::StagingSizes demand{vertexBytes, 0, indexTemplate.indices.size() * sizeof(u16), 0};
-  if (merged) return gfx::staging_has_space(demand);
   const auto& info = resolve_pipeline_state(prim, fmt).shaderInfo;
   demand[1] = gfx::staging_uniform_bytes(info.uniformSize);
   // NSMBW: the slots this frame actually stages, not the maximum (nine, for 300 FPS from Battery
@@ -2288,14 +2273,15 @@ static DrawData* merge_target(GXPrimitive prim, u16 vtxCount) {
   return nullptr;
 }
 
-// Appends a primitive's vertices and indices to `lastDraw` (admitted by the caller).
-static void merge_into(DrawData* lastDraw, GXPrimitive prim, u16 vtxCount, const u8* vertices, u32 totalVtxBytes,
-                       u32 vtxSize) {
-  const gfx::Range vertRange = gfx::push_verts(vertices, totalVtxBytes);
+// Admit and append with one template lookup. On a full batch neither
+// buffer has changed, so the caller can split and retry the command.
+static bool try_merge_into(DrawData* lastDraw, GXPrimitive prim, u16 vtxCount, const u8* vertices,
+                           u32 totalVtxBytes, u32 vtxSize) {
   const auto& indexTemplate = cached_index_template(prim, vtxCount);
-  const auto indices = offset_index_template(indexTemplate, lastDraw->vtxCount);
   const u32 numIndices = indexTemplate.indexCount;
-  const gfx::Range idxRange = gfx::push_indices(indices);
+  if (!gfx::staging_has_space({totalVtxBytes, 0, numIndices * sizeof(u16), 0})) return false;
+  const gfx::Range vertRange = gfx::push_verts(vertices, totalVtxBytes);
+  const gfx::Range idxRange = gfx::push_rebased_indices(indexTemplate.indices, static_cast<u16>(lastDraw->vtxCount));
   CHECK(lastDraw->vertRange.offset + lastDraw->vertRange.size == vertRange.offset,
         "Non-consecutive vertex ranges ({} < {})", lastDraw->vertRange.offset + lastDraw->vertRange.size,
         vertRange.offset);
@@ -2311,6 +2297,7 @@ static void merge_into(DrawData* lastDraw, GXPrimitive prim, u16 vtxCount, const
   if (s_lastDrawRecordedInterpolation) UNLIKELY {
     extend_interpolation_draw(pn_mtx_mask(vertices, vtxCount, vtxSize));
   }
+  return true;
 }
 
 static bool raw_draw_locked(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
@@ -2388,8 +2375,7 @@ static bool raw_draw_locked(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* verti
   // the ? blocks' marks (each copy then saw the last frame drawn), and those draws are few.
   const bool scratch = g_gxState.xfViewport[4] - 340.0f + g_gxState.xfViewport[1] > 455.0f;
   if (DrawData* target = scratch ? nullptr : merge_target(prim, vtxCount);
-      target != nullptr && admit_draw(prim, fmt, vtxCount, vertexBytes, true)) {
-    merge_into(target, prim, vtxCount, vertices, vertexBytes, vtxSize);
+      target != nullptr && try_merge_into(target, prim, vtxCount, vertices, vertexBytes, vtxSize)) {
     return true;
   }
   if (!admit_draw(prim, fmt, vtxCount, vertexBytes)) {
@@ -2466,13 +2452,15 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
     }
     g_mergeSuspects.clear();
   }
-  if (!admit_draw(prim, fmt, vtxCount, totalVtxBytes, mergeTarget != nullptr)) throw gfx::StagingBatchFull{};
   const uint8_t* vertices = data + pos;
-  pos += totalVtxBytes;
   if (mergeTarget != nullptr) {
-    merge_into(mergeTarget, prim, vtxCount, vertices, totalVtxBytes, vtxSize);
+    if (!try_merge_into(mergeTarget, prim, vtxCount, vertices, totalVtxBytes, vtxSize))
+      throw gfx::StagingBatchFull{};
+    pos += totalVtxBytes;
     return true;
   }
+  if (!admit_draw(prim, fmt, vtxCount, totalVtxBytes)) throw gfx::StagingBatchFull{};
+  pos += totalVtxBytes;
   gfx::Range vertRange = gfx::push_verts(vertices, totalVtxBytes);
 
   const bool interpolationIdentityActive = frame_interpolation_identity_needed();

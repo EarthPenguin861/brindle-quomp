@@ -280,6 +280,13 @@ Range push_verts(const uint8_t* data, size_t length) {
   s_lastPushedVertices.assign(data, data + length);
   return {};
 }
+Range push_rebased_indices(ArrayRef<uint16_t> indices, uint16_t base) {
+  s_lastPushedIndices.resize(indices.size());
+  for (size_t i = 0; i < indices.size(); ++i) {
+    s_lastPushedIndices[i] = static_cast<uint16_t>(indices[i] + base);
+  }
+  return {};
+}
 Range push_indices(const uint8_t* data, size_t length) {
   CHECK(length % sizeof(uint16_t) == 0, "unaligned test index upload");
   s_lastPushedIndices.resize(length / sizeof(uint16_t));

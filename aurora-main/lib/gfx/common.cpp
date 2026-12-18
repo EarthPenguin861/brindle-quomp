@@ -1728,6 +1728,20 @@ static inline Range map(ByteBuffer& target, size_t length, size_t alignment) {
   return {static_cast<uint32_t>(begin), static_cast<uint32_t>(length + padding)};
 }
 Range push_verts(const uint8_t* data, size_t length) { return push(g_verts, data, length, 0); }
+Range push_rebased_indices(ArrayRef<uint16_t> indices, uint16_t base) {
+  // Write into the admitted staging range directly. map_indices rounds
+  // to four bytes, which would insert a stray index after odd triangles.
+  const auto begin = g_indices.size();
+  const auto length = indices.size() * sizeof(uint16_t);
+  g_indices.append_uninitialized(length);
+  auto* dst = g_indices.data() + begin;
+  const auto* src = indices.data();
+  for (size_t i = 0; i < indices.size(); ++i) {
+    const auto value = static_cast<uint16_t>(src[i] + base);
+    std::memcpy(dst + i * sizeof(value), &value, sizeof(value));
+  }
+  return {static_cast<uint32_t>(begin), static_cast<uint32_t>(length)};
+}
 Range push_indices(const uint8_t* data, size_t length) { return push(g_indices, data, length, 0); }
 Range push_uniform(const uint8_t* data, size_t length) {
   return push(g_uniforms, data, length, g_cachedLimits.minUniformBufferOffsetAlignment);

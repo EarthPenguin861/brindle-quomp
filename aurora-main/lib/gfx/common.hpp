@@ -353,6 +353,7 @@ template <typename T>
 static Range push_verts(ArrayRef<T> data) {
   return push_verts(reinterpret_cast<const uint8_t*>(data.data()), data.size() * sizeof(T));
 }
+Range push_rebased_indices(ArrayRef<uint16_t> indices, uint16_t base);
 Range push_indices(const uint8_t* data, size_t length);
 template <typename T>
 static Range push_indices(ArrayRef<T> data) {
