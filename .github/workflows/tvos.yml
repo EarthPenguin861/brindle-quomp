@@ -27,6 +27,10 @@ on:
         options:
           - bundled
           - separate
+      translated_o3:
+        description: Experimental - compile translated game functions at -O3 instead of -O2
+        type: boolean
+        default: false
       translated_slp:
         description: Experimental - compile the translated game code with SLP vectorization (docs/building-tvos.md)
         type: boolean
@@ -137,7 +141,7 @@ jobs:
         env:
           PGO_PROFILES: ${{ inputs.pgo_profiles || '*.profraw' }}
         run: |
-          # Counter files from a --pgo-generate build's races, uploaded to the pgo-data release;
+          # Counter files from a --pgo-generate build's runs, uploaded to the pgo-data release;
           # pgo_profiles picks a subset (gh fails the step when the pattern matches nothing).
           mkdir -p "$RUNNER_TEMP/pgo"
           gh release download pgo-data --dir "$RUNNER_TEMP/pgo" --pattern "$PGO_PROFILES"
@@ -168,9 +172,13 @@ jobs:
             --adhoc-sign \
             --setup-version "0.9.${{ github.run_number }}" \
             --ipa ${{ inputs.game_data == 'separate' && '--no-bundle-data' || '' }} \
+            ${{ inputs.translated_o3 && '--translated-o3' || '' }} \
             ${{ inputs.translated_slp && '--translated-slp' || '' }} \
             ${{ inputs.thin_lto && '--thin-lto' || '' }} \
             "${pgo[@]}"
+          exe="$RUNNER_TEMP/out/WiiCompiled.app/WiiCompiled"
+          wc -c "$exe"
+          xcrun size "$exe"
           df -h /
 
       - name: Publish the encrypted IPA

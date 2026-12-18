@@ -36,11 +36,59 @@
 #include <cstring>
 #include <vector>
 
+#if defined(MKW_PGO_GENERATE)
+#include <chrono>
+#include <sys/stat.h>
+#include <thread>
+
+extern "C" void __llvm_profile_set_filename(const char*);
+extern "C" void __llvm_profile_reset_counters();
+extern "C" int __llvm_profile_dump();
+#endif
+
 extern "C" void mkw_co_switch(void** targetSp, void** sourceSp);
 extern "C" void* mkw_co_init(void* stackTop, void (*entry)(void*), void* argument);
 
 namespace RuntimeTvos {
 namespace {
+
+#if defined(MKW_PGO_GENERATE)
+// tvOS can suspend or kill the process without running compiler-rt's exit hook.
+// Take one snapshot during foreground play, even for an ordinary icon launch.
+void StartProfileRecording() {
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) {
+        std::fprintf(stderr, "[pgo] missing HOME\n");
+        return;
+    }
+    int delay = 0, duration = 300;
+    if (const char* window = std::getenv("MKW_PGO_WINDOW")) {
+        char extra;
+        if (std::sscanf(window, "%5d:%5d%c", &delay, &duration, &extra) != 2 ||
+            delay < 0 || duration <= 0) {
+            std::fprintf(stderr, "[pgo] expected delay:duration in seconds\n");
+            return;
+        }
+    }
+
+    std::string dir = std::string(home) + "/Library/Caches/WiiCompiled";
+    mkdir(dir.c_str(), 0700);
+    dir += "/Logs";
+    mkdir(dir.c_str(), 0700);
+    const std::string path = dir + "/pgo-" + std::to_string(getpid()) + ".profraw";
+    __llvm_profile_set_filename(path.c_str());
+    std::fprintf(stderr, "[pgo] recording after %d s for %d s into %s\n", delay, duration, path.c_str());
+    std::thread([delay, duration, path] {
+        if (delay > 0) {
+            std::this_thread::sleep_for(std::chrono::seconds(delay));
+            __llvm_profile_reset_counters();
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(duration));
+        const int result = __llvm_profile_dump();
+        std::fprintf(stderr, "[pgo] %s %s\n", result == 0 ? "wrote" : "failed to write", path.c_str());
+    }).detach();
+}
+#endif
 
 // Matches the default macOS/Linux main-thread stack the runtime is tested with.
 constexpr std::size_t kGameStackSize = 8u * 1024u * 1024u;
@@ -124,6 +172,9 @@ int RunApplication(int argc, char** argv, EntryPoint entry) {
     setenv("NSMBW_DIRECT_PRESENT", "1", 0);
     g_launch.entry = entry;
     StartSampleProfilerFromEnvironment();
+#if defined(MKW_PGO_GENERATE)
+    StartProfileRecording();
+#endif
 
     // Hints read when SDL brings up its subsystems inside aurora_initialize.
     //

@@ -63,6 +63,7 @@ Build
   --workspace DIR                 Repository root (default: this script's repository)
   --force-clean-build             Delete local generated and tvOS native build caches
   --parallel N                    Pin translation and build parallelism
+  --translated-o3                 Try -O3 for translated game code (default: -O2)
   --translated-slp                Enable experimental SLP for translated game code (default: off)
   --thin-lto                      Optimize the game code and runtime across files with ThinLTO (default: off)
   --pgo-generate                  Build that counts which game code runs (profile-guided optimization)
@@ -78,6 +79,7 @@ workspace="$default_workspace"; output_dir=""; game=""; nodtool=""
 simulator=0; cpu=apple-a8; deployment_target=15.0; bundle_id=local.nsmbw.tvos
 profile_path=""; sign_identity=""; no_sign=0; adhoc_sign=0; make_ipa=0; install=0; device=""; launch=0
 bundle_data=1
+translated_o3=OFF
 translated_slp=OFF
 thin_lto=OFF
 pgo=""
@@ -104,6 +106,7 @@ while (($#)); do
         --launch) launch=1; shift ;;
         --force-clean-build) force_clean=1; shift ;;
         --parallel) parallel=${2:-}; shift 2 ;;
+        --translated-o3) translated_o3=ON; shift ;;
         --translated-slp) translated_slp=ON; shift ;;
         --thin-lto) thin_lto=ON; shift ;;
         --pgo-generate) pgo=generate; shift ;;
@@ -240,6 +243,7 @@ step configure-native 'Configuring the tvOS cross-build'
     -DCMAKE_OBJCXX_COMPILER="$cxx_bin" \
     -DCMAKE_MAKE_PROGRAM="$ninja_bin" \
     -DMKW_TRANSLATED_COMPILE_JOBS="$translated_jobs" \
+    -DMKW_TVOS_TRANSLATED_O3="$translated_o3" \
     -DMKW_TVOS_TRANSLATED_SLP="$translated_slp" \
     -DMKW_TVOS_THIN_LTO="$thin_lto" \
     -DMKW_TVOS_PGO="$pgo" \
