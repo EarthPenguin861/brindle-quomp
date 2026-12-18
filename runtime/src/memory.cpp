@@ -32,6 +32,9 @@ MemoryInline::PageEntry MemoryInline::g_pageTable[MemoryInline::kPageCount]{};
 uintptr_t MemoryInline::g_fullPageBias[MemoryInline::kPageCount]{};
 uintptr_t MemoryInline::g_fullReadablePageBias[MemoryInline::kPageCount]{};
 uintptr_t MemoryInline::g_fullWritablePageBias[MemoryInline::kPageCount]{};
+#if MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY
+uintptr_t MemoryInline::g_scalarWritablePageBias[MemoryInline::kPageCount]{};
+#endif
 const MemoryInline::SparseWritablePageTable*
     MemoryInline::g_sparseWritablePageTables[MemoryInline::kPageCount]{};
 uint8_t MemoryInline::g_deferredReadCoveredPages[MemoryInline::kPageCount]{};
@@ -136,6 +139,9 @@ void ClearPageTable() {
         MemoryInline::g_fullPageBias[i] = 0;
         MemoryInline::g_fullReadablePageBias[i] = 0;
         MemoryInline::g_fullWritablePageBias[i] = 0;
+#if MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY
+        MemoryInline::g_scalarWritablePageBias[i] = 0;
+#endif
         MemoryInline::g_deferredReadCoveredPages[i] = 0;
         MemoryInline::g_sparseWritablePageTables[i] = nullptr;
         SparseWritablePageTableStorage()[i].reset();
@@ -262,7 +268,7 @@ void BuildPageTable() {
             continue;
         const uintptr_t guestPageBase = static_cast<uintptr_t>(page) << MemoryInline::kPageShift;
         const uintptr_t bias = reinterpret_cast<uintptr_t>(current.base) - guestPageBase;
-        MemoryInline::g_fullPageBias[page] = bias + 1u;
+        MemoryInline::g_fullPageBias[page] = bias + MemoryInline::kPageBiasAdjustment;
     }
 }
 
@@ -279,6 +285,16 @@ void RefreshFastPathTables() {
             RecompMod::g_executableWriteGuardCoarsePages[page].load(
                 std::memory_order_relaxed) != 0;
         MemoryInline::g_fullWritablePageBias[page] = coarseExecutable ? 0 : bias;
+#if MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY
+        // BuildPageTable already proved the next seven bytes contiguous
+        // (and never sets a bias on the last page of the address space).
+        // They all fall in the successor's first executable guard page.
+        static_assert(MemoryInline::kMaxFastScalarSize - 1 <= MemoryInline::kWritableSubPageSize);
+        const uint32_t nextGuard = (page + 1) * MemoryInline::kWritableSubPagesPerPage;
+        const bool canStore = bias && !coarseExecutable &&
+            RecompMod::g_executableWriteGuardPages[nextGuard].load(std::memory_order_relaxed) == 0;
+        MemoryInline::g_scalarWritablePageBias[page] = canStore ? bias : 0;
+#endif
         if (!coarseExecutable || bias == 0)
             continue;
 

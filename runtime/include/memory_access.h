@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 // Hooks for GX HLE FIFO handling
 extern "C" {
@@ -43,7 +44,21 @@ struct PageEntry {
 };
 
 extern PageEntry g_pageTable[kPageCount];
-// Encoded (host page base - guest page base) + 1 for full pages whose next
+
+// tvOS has no flat view. Store the raw host-minus-guest bias there so
+// arm64 can use [bias, address, uxtw] directly. An identity mapping
+// (zero bias) simply stays on the checked PageEntry path. All other
+// hosts retain the +1 encoding. Rebuild runtime and translated code together.
+#ifndef MKW_TVOS_FAST_MEMORY
+#define MKW_TVOS_FAST_MEMORY MKW_HOST_TVOS
+#endif
+inline constexpr uintptr_t kPageBiasAdjustment = MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY ? 0u : 1u;
+
+MKW_MEMORY_FORCE_INLINE uint8_t* PagePointer(uintptr_t encodedBias, uint32_t address) {
+    return reinterpret_cast<uint8_t*>((encodedBias - kPageBiasAdjustment) + address);
+}
+
+// Encoded (host page base - guest page base) for full pages whose next
 // page is contiguous. This permits any native access up to 8 bytes without a
 // per-access mask/limit check. Zero retains the general PageEntry fallback.
 extern uintptr_t g_fullPageBias[kPageCount];
@@ -53,6 +68,11 @@ extern uintptr_t g_fullReadablePageBias[kPageCount];
 // Same encoding, but only for pages proven not to contain executable bytes.
 // Executable-range registration invalidates entries before guest execution.
 extern uintptr_t g_fullWritablePageBias[kPageCount];
+#if MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY
+// Like g_fullWritablePageBias, but the first seven bytes of the next
+// page must also be writable. Only for scalar stores up to eight bytes.
+extern uintptr_t g_scalarWritablePageBias[kPageCount];
+#endif
 
 // Allocated only for mapped 1 MiB pages that contain both executable and data
 // 4 KiB pages. Entries use the same encoded host bias as the coarse table.
@@ -158,7 +178,7 @@ MKW_MEMORY_FORCE_INLINE bool TryGetPointerFast(uint32_t address, size_t length, 
     if (length <= 8) {
         const uintptr_t encodedBias = g_fullPageBias[page];
         if (encodedBias != 0) {
-            pointer = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
+            pointer = PagePointer(encodedBias, address);
             return true;
         }
     }
@@ -232,7 +252,7 @@ MKW_MEMORY_FORCE_INLINE bool TryGetWritablePointerFast(
     }
     if (encodedBias == 0)
         return false;
-    pointer = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
+    pointer = PagePointer(encodedBias, address);
     return true;
 }
 
@@ -267,11 +287,16 @@ MKW_MEMORY_NO_INLINE inline uint8_t* ResolveRangeHostCheckedSparse(uint32_t gues
         return nullptr;
     }
     if (needsRead && g_fullReadablePageBias[page] != encodedBias) return nullptr;
-    return reinterpret_cast<uint8_t*>((encodedBias - 1u) + guestStart);
+    return PagePointer(encodedBias, guestStart);
 }
 
-MKW_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHostChecked(uint32_t guestStart, uint32_t length,
-                                                        bool needsRead, bool needsWrite) {
+#if MKW_TVOS_FAST_MEMORY
+MKW_MEMORY_NO_INLINE MKW_MEMORY_COLD inline
+#else
+MKW_MEMORY_FORCE_INLINE
+#endif
+uint8_t* ResolveRangeHostChecked(uint32_t guestStart, uint32_t length,
+                                 bool needsRead, bool needsWrite) {
     const uint32_t guestEnd = guestStart + (length - 1);
     const uint32_t firstPage = guestStart >> kPageShift;
     const uint32_t lastPage = guestEnd >> kPageShift;
@@ -290,8 +315,29 @@ MKW_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHostChecked(uint32_t guestStart, ui
         encodedBias = g_fullReadablePageBias[firstPage];
         if (encodedBias == 0 || g_fullReadablePageBias[lastPage] != encodedBias) [[unlikely]] return nullptr;
     }
-    return reinterpret_cast<uint8_t*>((encodedBias - 1u) + guestStart);
+    return PagePointer(encodedBias, guestStart);
 }
+
+#if MKW_TVOS_FAST_MEMORY
+MKW_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHostFast(uint32_t guestStart, uint32_t length,
+                                                     bool needsRead, bool needsWrite) {
+    // Length is bounded to one page. Check for a crossing (including
+    // wrap) before loading a second bias for each access kind.
+    const uint32_t guestEnd = guestStart + (length - 1);
+    const uint32_t page = guestStart >> kPageShift;
+    if (page != (guestEnd >> kPageShift)) [[unlikely]]
+        return ResolveRangeHostChecked(guestStart, length, needsRead, needsWrite);
+    if (needsWrite) {
+        const uintptr_t bias = g_fullWritablePageBias[page];
+        if (!bias) [[unlikely]]
+            return ResolveRangeHostCheckedSparse(guestStart, guestEnd, needsRead);
+        if (needsRead && g_fullReadablePageBias[page] != bias) [[unlikely]] return nullptr;
+        return PagePointer(bias, guestStart);
+    }
+    const uintptr_t bias = g_fullReadablePageBias[page];
+    return bias ? PagePointer(bias, guestStart) : nullptr;
+}
+#endif
 
 #endif
 
@@ -303,6 +349,10 @@ MKW_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHost(uint32_t base, int32_t minOffs
                                                  bool needsRead, bool needsWrite) {
     (void)needsRead;
     const uint32_t guestStart = base + static_cast<uint32_t>(minOffset);
+#if MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY
+    if (length == 0 || length > kPageSize) return nullptr;
+    return ResolveRangeHostFast(guestStart, length, needsRead, needsWrite);
+#else
     if (length == 0 || length > kPageSize || guestStart > UINT32_MAX - (length - 1)) return nullptr;
     if (GuestFlat::RequiresCheckedAccess()) {
 #if MKW_HOST_TVOS
@@ -319,6 +369,7 @@ MKW_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHost(uint32_t base, int32_t minOffs
         (FlatWriteNeedsPolicy(guestStart) || FlatWriteNeedsPolicy(guestStart + (length - 1))))
         [[unlikely]] return nullptr;
     return MKW_FLAT_GUEST_BASE + guestStart;
+#endif
 }
 
 // Guest-address byte order. Distinct from isa/big_endian.h, which is the
@@ -434,7 +485,7 @@ MKW_MEMORY_FORCE_INLINE bool TryReadGuestScalar(uint32_t address, T& outValue) {
     const uintptr_t encodedBias = g_fullReadablePageBias[address >> kPageShift];
     if (encodedBias == 0) [[unlikely]]
         return false;
-    auto* ptr = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
+    auto* ptr = PagePointer(encodedBias, address);
     if constexpr (sizeof(T) == 1) {
         outValue = *ptr;
     } else {
@@ -472,7 +523,7 @@ MKW_MEMORY_FORCE_INLINE bool TryWriteGuestScalar(uint32_t address, T value) {
     const uintptr_t encodedBias = g_fullWritablePageBias[address >> kPageShift];
     if (encodedBias == 0) [[unlikely]]
         return TryWriteSparseScalar(address, value);
-    auto* ptr = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
+    auto* ptr = PagePointer(encodedBias, address);
 #else
     if (address > UINT32_MAX - static_cast<uint32_t>(sizeof(T) - 1u)) [[unlikely]]
         return false;
@@ -483,7 +534,7 @@ MKW_MEMORY_FORCE_INLINE bool TryWriteGuestScalar(uint32_t address, T value) {
     const uintptr_t encodedBias = g_fullWritablePageBias[coarsePage];
     uint8_t* ptr = nullptr;
     if (encodedBias != 0) {
-        ptr = reinterpret_cast<uint8_t*>((encodedBias - 1u) + address);
+        ptr = PagePointer(encodedBias, address);
     } else if (!TryGetWritablePointerFast(address, sizeof(T), ptr)) [[unlikely]] {
         return false;
     }
@@ -495,6 +546,50 @@ MKW_MEMORY_FORCE_INLINE bool TryWriteGuestScalar(uint32_t address, T value) {
         std::memcpy(ptr, &swapped, sizeof(T));
     }
     return true;
+}
+
+// Keep the original value for the slow FIFO handlers. Only RAM stores
+// need the converted bits, including the special stfs narrowing rules.
+template <typename T, typename V>
+MKW_MEMORY_FORCE_INLINE T StoreBits(V value) {
+    if constexpr (std::is_same_v<T, V>) {
+        return value;
+    } else if constexpr (std::is_same_v<T, uint32_t>) {
+        return ConvertPpcDoubleToSingleBits(value);
+    } else {
+        static_assert(sizeof(T) == sizeof(V));
+        T bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        return bits;
+    }
+}
+
+#if MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY
+// Keep the guard checks and the final dispatch together. A translated
+// store can tail-call this without saving the original address or value.
+// Mixed code/data pages can be busy, so only the final Slow call is cold.
+template <typename T, auto Slow, typename V>
+MKW_MEMORY_NO_INLINE inline void StoreScalarFallback(uint32_t address, V value) {
+    uint8_t* writable = nullptr;
+    if (TryGetWritablePointerFast(address, sizeof(T), writable)) {
+        WriteResolvedScalar(writable, 0, StoreBits<T>(value));
+        return;
+    }
+    Slow(address, value);
+}
+#endif
+
+template <typename T, auto Slow, typename V>
+MKW_MEMORY_FORCE_INLINE void StoreScalar(uint32_t address, V value) {
+#if MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY
+    static_assert(sizeof(T) <= kMaxFastScalarSize);
+    const uintptr_t bias = g_scalarWritablePageBias[address >> kPageShift];
+    if (!bias) [[unlikely]] return StoreScalarFallback<T, Slow>(address, value);
+    const T swapped = MaybeByteSwap(StoreBits<T>(value));
+    std::memcpy(PagePointer(bias, address), &swapped, sizeof(T));
+#else
+    if (!TryWriteGuestScalar(address, StoreBits<T>(value))) [[unlikely]] Slow(address, value);
+#endif
 }
 
 template <typename T>
@@ -827,40 +922,25 @@ inline double Memory::ReadFloat64(uint32_t addr) {
 }
 
 inline void Memory::Write8(uint32_t addr, uint8_t val) {
-    if (!MemoryInline::TryWriteGuestScalar(addr, val)) [[unlikely]]
-        MemoryInline::Write8Slow(addr, val);
+    MemoryInline::StoreScalar<uint8_t, MemoryInline::Write8Slow>(addr, val);
 }
 
 inline void Memory::Write16(uint32_t addr, uint16_t val) {
-    if (!MemoryInline::TryWriteGuestScalar(addr, val)) [[unlikely]]
-        MemoryInline::Write16Slow(addr, val);
+    MemoryInline::StoreScalar<uint16_t, MemoryInline::Write16Slow>(addr, val);
 }
 
 inline void Memory::Write32(uint32_t addr, uint32_t val) {
-    if (!MemoryInline::TryWriteGuestScalar(addr, val)) [[unlikely]]
-        MemoryInline::Write32Slow(addr, val);
+    MemoryInline::StoreScalar<uint32_t, MemoryInline::Write32Slow>(addr, val);
 }
 
 inline void Memory::Write64(uint32_t addr, uint64_t val) {
-    if (!MemoryInline::TryWriteGuestScalar(addr, val)) [[unlikely]]
-        MemoryInline::Write64Slow(addr, val);
+    MemoryInline::StoreScalar<uint64_t, MemoryInline::Write64Slow>(addr, val);
 }
 
 inline void Memory::WriteFloat32(uint32_t addr, double val) {
-    {
-        const uint32_t bits = MemoryInline::ConvertPpcDoubleToSingleBits(val);
-        if (MemoryInline::TryWriteGuestScalar(addr, bits))
-            return;
-    }
-    [[unlikely]] MemoryInline::WriteFloat32Slow(addr, val);
+    MemoryInline::StoreScalar<uint32_t, MemoryInline::WriteFloat32Slow>(addr, val);
 }
 
 inline void Memory::WriteFloat64(uint32_t addr, double val) {
-    {
-        uint64_t bits = 0;
-        std::memcpy(&bits, &val, sizeof(bits));
-        if (MemoryInline::TryWriteGuestScalar(addr, bits))
-            return;
-    }
-    [[unlikely]] MemoryInline::WriteFloat64Slow(addr, val);
+    MemoryInline::StoreScalar<uint64_t, MemoryInline::WriteFloat64Slow>(addr, val);
 }

@@ -90,6 +90,12 @@ void MarkExecutableGuardPages(uint32_t start, uint32_t end) {
         // Keep ordinary data stores on a single biased-page lookup. A page
         // containing any executable bytes retains the exact guard hierarchy.
         MemoryInline::g_fullWritablePageBias[page] = 0;
+#if MKW_HOST_TVOS && MKW_TVOS_FAST_MEMORY
+        // A scalar starting on the preceding page can straddle this one.
+        // Rebuild both entries after registration with the exact guard bits.
+        MemoryInline::g_scalarWritablePageBias[page] = 0;
+        if (page) MemoryInline::g_scalarWritablePageBias[page - 1] = 0;
+#endif
     }
     const uint32_t firstMidPage = start >> RecompMod::kExecutableWriteGuardMidPageShift;
     const uint32_t lastMidPage = (end - 1) >> RecompMod::kExecutableWriteGuardMidPageShift;

@@ -325,7 +325,7 @@ static void CopyToGuestAsDma(uint32_t dest, const uint8_t* data, size_t size) {
         const size_t pageLeft = (size_t{1} << MemoryInline::kPageShift) - (address & MemoryInline::kPageMask);
         const size_t chunk = std::min(size - done, pageLeft);
         if (const uintptr_t bias = MemoryInline::g_fullWritablePageBias[page]; bias != 0) {
-            std::memcpy(reinterpret_cast<uint8_t*>((bias - 1u) + address), data + done, chunk);
+            std::memcpy(MemoryInline::PagePointer(bias, address), data + done, chunk);
         } else {
             for (size_t i = 0; i < chunk; ++i) {
                 Memory::Write8(address + static_cast<uint32_t>(i), data[done + i]);
