@@ -25,6 +25,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -56,6 +59,31 @@ std::vector<TvosStore> g_tvosStores;
 std::vector<TvosMapping> g_tvosMappings;
 std::vector<RegionRequest> g_tvosLayout;
 bool g_tvosInitialized = false;
+
+// A 29-bit RAM offset would fold the three MEM1/MEM2 mirrors into one
+// window. Measure whether the reservation and two writable subranges
+// are available at startup. Never publish this mapping: holes, MMIO,
+// executable and deferred pages would still need software checks.
+void ProbeRamWindow(size_t pageSize) {
+    const char* probe = std::getenv("MKW_TVOS_PROBE_GUEST_VA");
+    if (!probe || probe[0] != '1' || probe[1] != '\0') return;
+
+    constexpr size_t size = 1u << 29;
+    void* window = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (window == MAP_FAILED) {
+        std::fprintf(stderr, "[memory] 512 MiB guest VA probe mmap failed (errno %d)\n", errno);
+        return;
+    }
+    constexpr int rw = PROT_READ | PROT_WRITE;
+    auto* mem2 = static_cast<uint8_t*>(window) + 0x10000000u;
+    if (mprotect(window, pageSize, rw) || mprotect(mem2, pageSize, rw)) {
+        std::fprintf(stderr, "[memory] 512 MiB guest VA probe mprotect failed (errno %d)\n", errno);
+    } else {
+        std::fprintf(stderr, "[memory] 512 MiB guest VA probe succeeded (host page %zu bytes)\n", pageSize);
+    }
+    if (munmap(window, size) != 0)
+        std::fprintf(stderr, "[memory] guest VA probe munmap failed (errno %d)\n", errno);
+}
 
 inline uint64_t TvosRoundUp(uint64_t value, uint64_t align) {
     return (value + align - 1) & ~(align - 1);
@@ -105,6 +133,7 @@ void Initialize(const std::vector<RegionRequest>& regions) {
         }
     }
 
+    ProbeRamWindow(pageSize);
     std::vector<TvosStore> stores;
     std::vector<TvosMapping> mappings;
     try {
