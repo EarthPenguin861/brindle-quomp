@@ -303,6 +303,38 @@ static inline void mark_pipeline_state_dirty() noexcept {
     }                                                                                                                  \
   } while (0)
 
+// Allow identical matrix reloads to preserve merge eligibility. Opt in until
+// EFB copies and interpolation have been checked with the extra merges.
+static bool skip_same_xf() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("NSMBW_SKIP_SAME_XF");
+    return v && v[0] == '1';
+  }();
+  return enabled;
+}
+
+template <bool Normal = false>
+static void load_xf_matrix(Mat3x4<float>& dst, const u8* data, u32 count, bool bigEndian) {
+  // Compare decoded bits (including signed zero and NaN payloads). Only
+  // overwrite the requested rows and leave normal matrix padding intact.
+  const auto slot = [bytes = reinterpret_cast<u8*>(&dst)](u32 i) {
+    return bytes + (Normal ? i + i / 3 : i) * sizeof(u32);
+  };
+  u32 i = 0;
+  if (!g_gxState.stateDirty && skip_same_xf()) {
+    for (; i < count; ++i) {
+      const u32 bits = read_u32(data + i * 4, bigEndian);
+      if (std::memcmp(slot(i), &bits, sizeof(bits)) != 0) break;
+    }
+    if (i == count) return;
+  }
+  for (; i < count; ++i) {
+    const u32 bits = read_u32(data + i * 4, bigEndian);
+    std::memcpy(slot(i), &bits, sizeof(bits));
+  }
+  g_gxState.stateDirty = true;
+}
+
 static bool copy_xf_data(u32 addr, const u8* data, u32 len, bool bigEndian) {
   if (addr < 0x78) {
     // Position matrices (0x0000 - 0x0077)
@@ -311,12 +343,7 @@ static bool copy_xf_data(u32 addr, const u8* data, u32 len, bool bigEndian) {
     // We only support full writes to matrices
     XF_REQUIRE(mtxIdx < MaxPnMtx, "XF: PosMtx copy oob; mtxIdx={}", mtxIdx);
     XF_REQUIRE(startOffset == 0 && len == 12, "XF: PosMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
-    auto& mtx = g_gxState.pnMtx[mtxIdx].pos;
-    f32* flat = reinterpret_cast<f32*>(&mtx);
-    for (u32 i = 0; i < len; i++) {
-      flat[i] = read_f32(data + i * 4, bigEndian);
-    }
-    g_gxState.stateDirty = true;
+    load_xf_matrix(g_gxState.pnMtx[mtxIdx].pos, data, len, bigEndian);
     return true;
   } else if (addr < 0x0F0) {
     // Texture matrices (0x078-0x0EF)
@@ -328,12 +355,7 @@ static bool copy_xf_data(u32 addr, const u8* data, u32 len, bool bigEndian) {
                startOffset, len);
 
     // Determine if 2x4 or 3x4 from count
-    auto& mtx = g_gxState.texMtxs[mtxIdx];
-    f32* flat = reinterpret_cast<f32*>(&mtx);
-    for (u32 i = 0; i < len; i++) {
-      flat[i] = read_f32(data + i * 4, bigEndian);
-    }
-    g_gxState.stateDirty = true;
+    load_xf_matrix(g_gxState.texMtxs[mtxIdx], data, len, bigEndian);
     return true;
   } else if (addr >= 0x400 && addr < 0x45A) {
     // Normal matrices (0x400-0x459)
@@ -343,17 +365,7 @@ static bool copy_xf_data(u32 addr, const u8* data, u32 len, bool bigEndian) {
     // We only support full writes to matrices
     XF_REQUIRE(mtxIdx < MaxPnMtx, "XF: NrmMtx copy oob; mtxIdx={}", mtxIdx);
     XF_REQUIRE(startOffset == 0 && len == 9, "XF: NrmMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
-    auto& mtx = g_gxState.pnMtx[mtxIdx].nrm;
-    f32* flat = reinterpret_cast<f32*>(&mtx);
-    for (u32 i = 0; i < len; i++) {
-      u32 xfIdx = i;
-      u32 row = xfIdx / 3;
-      u32 col = xfIdx % 3;
-      if (row < 3) {
-        flat[row * 4 + col] = read_f32(data + i * 4, bigEndian);
-      }
-    }
-    g_gxState.stateDirty = true;
+    load_xf_matrix<true>(g_gxState.pnMtx[mtxIdx].nrm, data, len, bigEndian);
     return true;
   } else if (addr >= 0x500 && addr < 0x5F0) {
     // Post-transform texture matrices (0x500-0x5EF)
@@ -362,12 +374,7 @@ static bool copy_xf_data(u32 addr, const u8* data, u32 len, bool bigEndian) {
     u32 startOffset = ptBase % 12;
     XF_REQUIRE(mtxIdx < MaxPTTexMtx, "XF: PTTexMtx copy oob; mtxIdx={}", mtxIdx);
     XF_REQUIRE(startOffset == 0 && len == 12, "XF: PTTexMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
-    auto& mtx = g_gxState.ptTexMtxs[mtxIdx];
-    f32* flat = reinterpret_cast<f32*>(&mtx);
-    for (u32 i = 0; i < len; i++) {
-      flat[startOffset + i] = read_f32(data + i * 4, bigEndian);
-    }
-    g_gxState.stateDirty = true;
+    load_xf_matrix(g_gxState.ptTexMtxs[mtxIdx], data, len, bigEndian);
     return true;
   } else if (addr >= 0x600 && addr < 0x680) {
     // Lights (0x600-0x67F) - 8 lights, 16 values each
