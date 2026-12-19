@@ -441,6 +441,12 @@ bool UndrawnFrame(uint32_t r13, bool dvdErr) {
                         Memory::Read32(Memory::Read32(r13 - kSdaReset) + kResetModeProc) == 0;
     bool undrawn = simple && (saver || (hostSkip && s_skipRun < s_maxRun));
     s_skipRun = undrawn ? s_skipRun + 1 : 0;
+#ifdef NSMBW_HAVE_FRAME_SKIP
+    // The host chose to skip but the game draws this frame: let the host present it.
+    if (hostSkip && !undrawn) {
+        FrameSkip::ForceDraw();
+    }
+#endif
     s_drewLast = !undrawn;
     return undrawn;
 }

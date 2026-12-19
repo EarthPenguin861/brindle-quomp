@@ -27,6 +27,9 @@ inline bool Enabled() noexcept { return GetMode() == Mode::Auto; }
 void BeginFrame() noexcept;
 // True when this frame's draw pass should run. Always true while Off, or before the first BeginFrame().
 bool DrawThisFrame() noexcept;
+// Guest: the game could not skip this frame after all (HOME Menu, reset, disc error, its own cap) and
+// drew it. Makes it a drawn frame so the host presents the picture instead of dropping it.
+void ForceDraw() noexcept;
 
 // Host: logic is at least one frame behind the 60 Hz clock (Auto only). Retrace waits return at once.
 bool Behind() noexcept;

@@ -107,6 +107,15 @@ bool DrawThisFrame() noexcept {
     return g_draw.load(std::memory_order_relaxed);
 }
 
+void ForceDraw() noexcept {
+    if (g_draw.exchange(true, std::memory_order_relaxed)) {
+        return;
+    }
+    g_consecutiveSkips.store(0, std::memory_order_relaxed);
+    g_skipped.fetch_sub(1, std::memory_order_relaxed);
+    g_drawn.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool Behind() noexcept {
     return Enabled() && LagFrames(NowNs()) >= kSkipThresholdFrames;
 }
