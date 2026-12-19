@@ -1,4 +1,8 @@
 #include "det_clock.h"
+#if __has_include("frame_skip.h")
+#include "frame_skip.h"
+#define NSMBW_HAVE_FRAME_SKIP 1
+#endif
 #include "display_settings.h"
 
 #include "hle_stubs.h"
@@ -410,9 +414,33 @@ void Call(CpuContext* ctx, uint32_t returnAddress) {
 // with the HOME Menu opening or open, a disc error showing or a reset under way, nor in LAN play.
 bool UndrawnFrame(uint32_t r13, bool dvdErr) {
     static bool s_drewLast = true;
-    const bool undrawn = s_drewLast && settings_overlay::BatterySaverActive() && !dvdErr &&
-                         Memory::Read32(Memory::Read32(r13 - kSdaHbm) + kHbmState) < kHbmOpen &&
-                         Memory::Read32(Memory::Read32(r13 - kSdaReset) + kResetModeProc) == 0;
+    static int s_skipRun = 0;
+    // NSMBW_SKIP_GUEST=0 turns the host-driven skip off (Battery Saver still works). NSMBW_SKIP_MAX_RUN
+    // caps consecutive undrawn frames (default 3).
+    static const bool s_guestSkip = [] {
+        const char* v = std::getenv("NSMBW_SKIP_GUEST");
+        return !(v && v[0] == '0');
+    }();
+    static const int s_maxRun = [] {
+        const char* v = std::getenv("NSMBW_SKIP_MAX_RUN");
+        const int n = v ? std::atoi(v) : 3;
+        return n > 0 ? n : 3;
+    }();
+    // BeginFrame once per game frame, even when the frame cannot be skipped, so the host's pacing stays in step.
+    bool hostSkip = false;
+#ifdef NSMBW_HAVE_FRAME_SKIP
+    if (s_guestSkip && !DetClock::Enabled()) {
+        FrameSkip::BeginFrame();  // decides this frame; DrawThisFrame() is stable until the next one
+        hostSkip = !FrameSkip::DrawThisFrame();
+    }
+#endif
+    const bool saver = s_drewLast && settings_overlay::BatterySaverActive();
+    // Only look at the HBM and reset objects when a skip is wanted (as before, nothing else reads them early).
+    const bool simple = (saver || hostSkip) && !dvdErr &&
+                        Memory::Read32(Memory::Read32(r13 - kSdaHbm) + kHbmState) < kHbmOpen &&
+                        Memory::Read32(Memory::Read32(r13 - kSdaReset) + kResetModeProc) == 0;
+    bool undrawn = simple && (saver || (hostSkip && s_skipRun < s_maxRun));
+    s_skipRun = undrawn ? s_skipRun + 1 : 0;
     s_drewLast = !undrawn;
     return undrawn;
 }
