@@ -1,4 +1,5 @@
 // gx_copy.cpp - Framebuffer Copy Operations
+#include "frame_skip.h"
 #include "gx_internal.h"
 
 #include "settings_overlay.h"
@@ -159,6 +160,13 @@ extern "C" void GX__CopyDisp_8016fc38(uint32_t da, uint32_t c) {
     // Battery Saver: the frame before drew nothing (display_settings.cpp), so there is no picture to
     // copy. No copy and no present: the VI keeps showing the last one (this XFB never reads as ready).
     if (settings_overlay::TakeUndrawnFrame()) {
+        return;
+    }
+    // Frame skip (frame_skip.h): the guest dropped this logic frame's draw pass to keep game speed at
+    // 60 per second. Same handling as above: no XFB copy, no overlay, no encode/present, no pacing.
+    // GX work already recorded (texture copies the game reads back) stays in the open Aurora frame and
+    // goes out with the next presented one; draw-done tokens and EFB reads are not touched here.
+    if (FrameSkip::SkippedThisFrame()) {
         return;
     }
     EnsureAuroraFrameActive();

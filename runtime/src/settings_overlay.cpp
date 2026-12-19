@@ -1,3 +1,4 @@
+#include "frame_skip.h"
 #include "platform/apple_target.h"
 #include "platform/siri_remote.h"
 #include "platform/tvos_buttons.h"
@@ -2481,7 +2482,7 @@ static void DrawTvSettings() {
     static SiriRemote::Buttons buttons;
     static bool moved = false;
     static int row = 0;
-    constexpr int rowCount = 6;
+    constexpr int rowCount = 7;
     SiriRemote::Sample r{};
     SiriRemote::Poll(r);
     const auto now = SDL_GetTicks();
@@ -2528,7 +2529,10 @@ static void DrawTvSettings() {
                                g_resolutionScale == 0.75f ? 0.5f : 1.0f);
             break;
         case 4: SetDepthBlur(!DepthBlur()); break;
-        case 5: SetTopBarVisible(false); return;
+        case 5:
+            FrameSkip::SetMode(FrameSkip::Enabled() ? FrameSkip::Mode::Off : FrameSkip::Mode::Auto);
+            break;
+        case 6: SetTopBarVisible(false); return;
         }
     }
     const auto size = ImGui::GetIO().DisplaySize;
@@ -2544,7 +2548,8 @@ static void DrawTvSettings() {
     const char* labels[] = {g_audioMuted ? "Sound off" : "Sound on",
                             VSync() ? "VSync on" : "VSync off",
                             g_frameGraph ? "Frame graph on" : "Frame graph off",
-                            resolution, DepthBlur() ? "Depth blur on" : "Depth blur off", "Resume"};
+                            resolution, DepthBlur() ? "Depth blur on" : "Depth blur off",
+                            FrameSkip::Enabled() ? "Frame skip auto" : "Frame skip off", "Resume"};
     static_assert(sizeof(labels) / sizeof(labels[0]) == rowCount);
     for (int i = 0; i < rowCount; ++i) {
         ImGui::TextColored(i == row ? ImVec4(1,.83f,.25f,1) : ImVec4(1,1,1,1),

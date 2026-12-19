@@ -1,3 +1,4 @@
+#include "frame_skip.h"
 #include "frame_input.h"
 #include "gameplay_options.h"
 #include "det_hash.h"
@@ -1069,6 +1070,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         ~SequenceGuard() { s_presentSequenceActive.store(false, std::memory_order_release); }
     } sequenceGuard;
     if (presentedXfb) {
+        FrameSkip::NotePresented();
         s_presentedXfbFrames.fetch_add(1, std::memory_order_relaxed);
         // NSMBW: lift the runtime's startup cover at the game's first visible frame. Mario Kart's
         // runtime lifted it from a StrapScene::CheckInput hook that auto-accepted its strap screen;
@@ -1251,6 +1253,13 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
                     copies / n, creates / n, times.endFrameMs / n, times.paceMs / n, times.worstMs,
                     std::sqrt(std::max(0.0, times.sumSq / n - (window / n) * (window / n))), times.slow,
                     slowFrameMs);
+            if (FrameSkip::Enabled()) {
+                const FrameSkip::Stats fs = FrameSkip::TakeStats();
+                RT_LOGF(RT_TAG_VI,
+                        "frame skip: %.1f logic frames/s, %.1f drawn, %.1f skipped, %.1f presented/s, worst lag %u frames\n",
+                        fs.logicFrames * 1000.0 / window, fs.drawnFrames * 1000.0 / window,
+                        fs.skippedFrames * 1000.0 / window, fs.presentedFrames * 1000.0 / window, fs.maxBehind);
+            }
             const uint32_t waits = g_idleWaits.exchange(0, std::memory_order_relaxed);
             const uint32_t retraceEnds = g_idleRetraceEnds.exchange(0, std::memory_order_relaxed);
             static uint32_t s_windowRetraceCount = 0;
@@ -1649,7 +1658,14 @@ PPC_NATIVE_OVERRIDE_VOID(801BDF80, VIGetCurrentLine_HLE_801bac48, (CpuContext* c
 extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
 {
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
-    
+
+    // Frame skip: game logic is a frame or more behind the 60 Hz clock, so waiting for the next
+    // retrace would only fall further behind. Retraces keep being delivered by the idle/poll pumps.
+    if (FrameSkip::Behind()) {
+        ViSetR3(cpu, 0);
+        return;
+    }
+
     if (Fiber::GuestFiberManager::IsInitialized()) {
         const int32_t irqState = OS__DisableInterrupts_801a65ac();
         uint32_t retraceCount = 0;
