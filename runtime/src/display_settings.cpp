@@ -416,15 +416,15 @@ bool UndrawnFrame(uint32_t r13, bool dvdErr) {
     static bool s_drewLast = true;
     static int s_skipRun = 0;
     // NSMBW_SKIP_GUEST=0 turns the host-driven skip off (Battery Saver still works). NSMBW_SKIP_MAX_RUN
-    // caps consecutive undrawn frames (default 3).
+    // caps consecutive undrawn frames (default 1).
     static const bool s_guestSkip = [] {
         const char* v = std::getenv("NSMBW_SKIP_GUEST");
         return !(v && v[0] == '0');
     }();
     static const int s_maxRun = [] {
         const char* v = std::getenv("NSMBW_SKIP_MAX_RUN");
-        const int n = v ? std::atoi(v) : 3;
-        return n > 0 ? n : 3;
+        const int n = v ? std::atoi(v) : 1;
+        return n > 0 ? n : 1;
     }();
     // BeginFrame once per game frame, even when the frame cannot be skipped, so the host's pacing stays in step.
     bool hostSkip = false;

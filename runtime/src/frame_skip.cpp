@@ -14,7 +14,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr double kFrameUs = 1000000.0 / 60.0;
-constexpr int kMaxConsecutiveSkips = 3;  // the picture still updates at least every 4th logic frame
+constexpr int kMaxConsecutiveSkips = 1;  // smoother: the picture updates at least every 2nd logic frame
 constexpr double kSkipThresholdFrames = 1.0;
 constexpr double kRebaseBehindFrames = 12.0;  // a hitch (load, pause) is not caught up on
 constexpr double kRebaseAheadFrames = 2.0;
