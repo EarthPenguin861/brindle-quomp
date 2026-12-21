@@ -1560,7 +1560,8 @@ void DrawStartupScreen() {
                                         ImGuiWindowFlags_NoNav |
                                         ImGuiWindowFlags_NoSavedSettings |
                                         ImGuiWindowFlags_NoBringToFrontOnFocus;
-    if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
+    // tvOS shows no credits: plain black until the game's own first picture, as on a console.
+    if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags) && !MKW_HOST_TVOS) {
         // The credits, in the game's own fonts when the game folder is readable (it always is once
         // the game can start), else in the overlay's font.
         constexpr const char* kTitle = "Made by WitherBlitz";
