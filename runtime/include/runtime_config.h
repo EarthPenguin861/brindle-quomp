@@ -692,8 +692,8 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
     if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
-        value && (*value & ~0x10u) == 0) {
-        config.disabledPostProcessingPaths = *value & 0x10u;
+        value && (*value & ~0x110u) == 0) {  // 0x10 depth blur, 0x100 shadows (hle/gx)
+        config.disabledPostProcessingPaths = *value;
     }
 
     auto readVolume = [&](std::string_view key) -> std::optional<float> {
