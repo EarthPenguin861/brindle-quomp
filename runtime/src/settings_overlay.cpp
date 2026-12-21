@@ -2563,6 +2563,8 @@ static void DrawPhonePairing() {
     ImGui::End();
 }
 
+#endif  // MKW_HOST_TVOS (Pair phone)
+
 #if MKW_HOST_TVOS
 // Use the same input block as the desktop settings bar.
 static void DrawTvSettings() {
