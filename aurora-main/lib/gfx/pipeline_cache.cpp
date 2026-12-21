@@ -106,21 +106,20 @@ static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
 
 #if defined(__APPLE__) && TARGET_OS_TV
 #define AURORA_WARM_PIPELINES 1
-// tvOS: the cached recipes after the first StartupPipelines wait here. The runtime's loading screen has
-// them all built before the game starts, on both cores (g_warmFast). Should any be left, they are built
-// one at a time, at low priority, whenever the runtime allows it (not in a course). They are
-// in neither g_pendingPipelines nor queuedPipelines until a worker takes them: a draw that needs one
-// earlier queues it as usual, and it is skipped here. Guarded by g_pipelineMutex.
+// tvOS: the cached recipes after the first StartupPipelines wait here for the runtime's loading screen,
+// which has each compiled once, on both cores, so that the system's shader cache holds it, and then let
+// go: a pipeline keeps over a megabyte, and all of them together left no memory for the game (jetsam at
+// about 1.6 GB on the Apple TV HD). Made again from that cache, one takes a few milliseconds. They are
+// in neither g_pendingPipelines nor queuedPipelines: a draw that needs one meanwhile queues its own.
+// Guarded by g_pipelineMutex.
 constexpr size_t StartupPipelines = 192;
 static std::deque<PendingPipeline> g_warmPipelines;
 static bool g_warmAllowed = false;
-static bool g_warmFast = false;
 static size_t g_activeWarm = 0;
+static bool g_warmStopped = false;
 static std::atomic<uint32_t> g_warmTotal{0}, g_warmDone{0};
-// Below the first, warmed pipelines are compiled for the system's shader cache but not kept; below the
-// second, warming stops for this run.
-constexpr size_t WarmKeepFreeBytes = 350u << 20;
-constexpr size_t WarmStopFreeBytes = 200u << 20;
+// Stops here, for this run, should memory be held after all: the game itself needs about 700 MiB.
+constexpr size_t WarmStopFreeBytes = 850u << 20;
 #endif
 
 static sqlite3* g_pipelineCacheDb = nullptr;
@@ -1030,46 +1029,29 @@ static void compile_pending_pipeline(PendingPipeline pending) {
 #if AURORA_WARM_PIPELINES
 // One warm build. Called with the lock held and g_warmPipelines not empty; returns with it held.
 static void build_warm_pipeline(std::unique_lock<std::mutex>& lock) {
-  PendingPipeline warm = std::move(g_warmPipelines.front());
+  const PendingPipeline warm = std::move(g_warmPipelines.front());
   g_warmPipelines.pop_front();
-  const bool wanted = !g_pipelines.contains(warm.hash) && !g_pendingPipelines.contains(warm.hash);
-  const size_t freeBytes = wanted ? os_proc_available_memory() : 0;
-  if (wanted && freeBytes < WarmStopFreeBytes) {
+  const size_t freeBytes = os_proc_available_memory();
+  if (freeBytes < WarmStopFreeBytes) {
     Log.info("Stopped preparing shaders ahead: {} MiB of memory left, {} not prepared", freeBytes >> 20,
              g_warmPipelines.size() + 1);
     g_warmPipelines.clear();
+    g_warmStopped = true;
     g_warmTotal.store(g_warmDone.load() + static_cast<uint32_t>(g_activeWarm));  // nothing more to wait for
     return;
   }
-  if (wanted) {
-    const bool keep = freeBytes >= WarmKeepFreeBytes;
-    if (keep) {
-      g_pendingPipelines.insert(warm.hash);
-    }
+  if (!g_pipelines.contains(warm.hash) && !g_pendingPipelines.contains(warm.hash)) {
     ++g_activeWarm;
-    const bool fast = g_warmFast;
     lock.unlock();
-    pthread_set_qos_class_self_np(fast ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY, 0);
     void* pool = objc_autoreleasePoolPush();
-    auto pipeline = warm.create();
+    warm.create();  // compiled, saved by the system, and released
     objc_autoreleasePoolPop(pool);
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
     lock.lock();
     --g_activeWarm;
-    if (keep) {
-      if (g_pipelines
-              .try_emplace(warm.hash,
-                           CachedPipeline{.pipeline = std::move(pipeline), .firstFrameUsed = warm.firstFrameUsed})
-              .second) {
-        ++createdPipelines;
-      }
-      g_pendingPipelines.erase(warm.hash);
-      g_pipelineCv.notify_all();  // a draw may have asked for it meanwhile
-    }
   }
-  g_warmDone.fetch_add(1, std::memory_order_relaxed);
-  if (g_warmPipelines.empty()) {
-    Log.info("All {} later shaders are prepared ({} MiB of memory left)", g_warmTotal.load(),
+  const uint32_t done = g_warmDone.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (done == g_warmTotal.load() || done % 400 == 0) {
+    Log.info("Shaders prepared: {} of {} ({} MiB of memory left)", done, g_warmTotal.load(),
              os_proc_available_memory() >> 20);
   }
 }
@@ -1091,8 +1073,7 @@ static void pipeline_worker() {
                 g_activeBackgroundPipelineWorkers < MaxBackgroundPipelineWorkers &&
                 (!g_prewarmHeld || g_prewarmBudget > 0)) ||
 #if AURORA_WARM_PIPELINES
-               (g_warmAllowed && g_backgroundPipelines.empty() && !g_warmPipelines.empty() &&
-                (g_warmFast || g_activeWarm == 0)) ||
+               (g_warmAllowed && g_backgroundPipelines.empty() && !g_warmPipelines.empty()) ||
 #endif
                g_pipelineThreadEnd;
       });
@@ -1158,8 +1139,10 @@ static size_t pipeline_worker_count() {
   return std::clamp(availableWorkers, size_t{1}, MaxPipelineWorkers);
 }
 
-template <typename PipelineConfig, typename CreateFn>
-static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion, CreateFn&& create) {
+// `warmCreate` builds one without holding on to any part of it.
+template <typename PipelineConfig, typename CreateFn, typename WarmFn>
+static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion, CreateFn&& create,
+                                        [[maybe_unused]] WarmFn&& warmCreate) {
   if (!prepare_pipeline_cache_db()) {
     return;
   }
@@ -1210,7 +1193,7 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
       g_warmPipelines.emplace_back(PendingPipeline{
           .hash = storedHash,
           .firstFrameUsed = firstFrameUsed,
-          .create = [=] { return create(config); },
+          .create = [=] { return warmCreate(config); },
       });
       g_warmTotal.fetch_add(1, std::memory_order_relaxed);
       continue;
@@ -1237,9 +1220,9 @@ static void load_pipeline_cache() {
     return;
   }
   load_pipeline_cache_entries<clear::PipelineConfig>(ShaderType::Clear, clear::ClearPipelineConfigVersion,
-                                                     clear::create_pipeline);
+                                                     clear::create_pipeline, clear::create_pipeline);
   load_pipeline_cache_entries<gx::PipelineConfig>(ShaderType::GX, gx::GXPipelineConfigVersion,
-                                                  gx::create_pipeline);
+                                                  gx::create_pipeline, gx::create_pipeline_uncached);
   const auto queued = queuedPipelines.load();
   if (queued > 0) {
     g_prewarmCount = queued;
@@ -1350,7 +1333,7 @@ void shutdown_pipeline_cache() {
 #if AURORA_WARM_PIPELINES
   g_warmPipelines.clear();
   g_warmAllowed = false;
-  g_warmFast = false;
+  g_warmStopped = false;
   g_warmTotal = 0;
   g_warmDone = 0;
 #endif
@@ -1393,22 +1376,26 @@ void prewarm_release(uint32_t count) noexcept {
   g_pipelineCv.notify_all();
 }
 
-void set_warm_allowed(bool allowed, bool fast) noexcept {
+void start_warm() noexcept {
 #if AURORA_WARM_PIPELINES
   {
     std::lock_guard lock{g_pipelineMutex};
-    if (g_warmAllowed == allowed && g_warmFast == fast) {
-      return;
-    }
-    g_warmAllowed = allowed;
-    g_warmFast = fast;
+    g_warmAllowed = true;
   }
-  if (allowed) {
-    g_pipelineCv.notify_all();
-  }
+  g_pipelineCv.notify_all();
+#endif
+}
+
+bool finish_warm() noexcept {
+#if AURORA_WARM_PIPELINES
+  std::lock_guard lock{g_pipelineMutex};
+  const bool complete = g_warmPipelines.empty() && g_activeWarm == 0 && !g_warmStopped;
+  g_warmAllowed = false;
+  g_warmPipelines.clear();
+  g_warmPipelines.shrink_to_fit();
+  return complete;
 #else
-  (void)allowed;
-  (void)fast;
+  return true;
 #endif
 }
 
@@ -1502,7 +1489,9 @@ bool aurora_prewarm_held() { return aurora::gfx::prewarm_held(); }
 
 void aurora_prewarm_release(uint32_t count) { aurora::gfx::prewarm_release(count); }
 
-void aurora_set_warm_pipelines_allowed(bool allowed, bool fast) { aurora::gfx::set_warm_allowed(allowed, fast); }
+void aurora_start_warm_pipelines() { aurora::gfx::start_warm(); }
+
+bool aurora_finish_warm_pipelines() { return aurora::gfx::finish_warm(); }
 
 void aurora_get_warm_progress(uint32_t* done, uint32_t* total) { aurora::gfx::warm_progress(*done, *total); }
 

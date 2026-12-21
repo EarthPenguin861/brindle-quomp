@@ -16,7 +16,6 @@
 #include "runtime_log.h"
 #include "host_suspend.h"
 #include "guest_profiler.h"
-#include "netplay/game_menus.h"
 
 #include <dolphin/gx/GXAurora.h>
 #include <dolphin/vi.h>
@@ -608,31 +607,6 @@ void LogGuestModulesOnce() {
 // NSMBW: log every scene switch (boot, title, world map, stage, ...) with the game's own profile name,
 // so automated bring-up runs show how far the game got without screenshots. dScene_c::m_nextScene and
 // m_nowScene are adjacent halfwords at 0x80428730; dProf_getName reads names from a pointer table.
-#if MKW_HOST_TVOS
-// The shaders of later worlds are prepared in the background everywhere but in a course, where the game
-// needs both cores. The title screen's demo is a STAGE too, and counts as a menu. NSMBW_WARM_SHADERS=0
-// turns it off (benchmarks).
-void AllowShaderWarming() {
-    static const bool wanted = [] {
-        const char* value = std::getenv("NSMBW_WARM_SHADERS");
-        return value == nullptr || value[0] != '0';
-    }();
-    static uint32_t s_calls = 0;
-    if (!wanted || s_calls++ % 32 != 0) {
-        return;
-    }
-    constexpr uint32_t kSceneStage = 0x005;
-    constexpr uint16_t kProfileOpeningTitle = 0x2BB;
-    uint32_t sceneWord = 0;
-    if (!Memory::TryRead32(0x80428730u, sceneWord)) {
-        return;
-    }
-    aurora_set_warm_pipelines_allowed((sceneWord & 0xFFFFu) != kSceneStage ||
-                                          GameMenus::HasProfile(kProfileOpeningTitle),
-                                      false);
-}
-#endif
-
 void LogSceneChanges() {
     static uint32_t s_lastScene = 0xFFFFFFFFu;
     uint32_t sceneWord = 0;
@@ -683,9 +657,6 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
     StartStallWatchdogOnce();
     LogGuestModulesOnce();
     LogSceneChanges();
-#if MKW_HOST_TVOS
-    AllowShaderWarming();
-#endif
     GameplayOptions::OnRetrace();
 
     uint32_t preCb = 0;

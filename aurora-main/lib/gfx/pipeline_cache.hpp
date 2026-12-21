@@ -26,7 +26,8 @@ uint32_t queued_pipeline_count() noexcept;
 bool prewarm_held() noexcept;
 void prewarm_release(uint32_t count) noexcept;
 void prewarm_progress(uint32_t& built, uint32_t& total) noexcept;
-void set_warm_allowed(bool allowed, bool fast) noexcept;
+void start_warm() noexcept;
+bool finish_warm() noexcept;
 void warm_progress(uint32_t& done, uint32_t& total) noexcept;
 
 template <typename Config>

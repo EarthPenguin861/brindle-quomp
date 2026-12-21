@@ -60,6 +60,10 @@ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
   return build_pipeline(config, {}, shader, "GX Pipeline");
 }
 
+wgpu::RenderPipeline create_pipeline_uncached(const PipelineConfig& config) {
+  return build_pipeline(config, {}, build_shader(config.shaderConfig), "GX Pipeline");
+}
+
 void clear_shader_module_cache() {
   std::lock_guard lock{sShaderModuleCacheMutex};
   sShaderModuleCache.clear();

@@ -37,6 +37,7 @@
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_filesystem.h>
 #include <aurora/sdl_gamepad.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_keyboard.h>
@@ -53,6 +54,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <iostream>
 #include <string>
@@ -65,6 +68,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #include <shellapi.h>
+#endif
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 
 double VI_HLE_LockedDisplayPeriodMs();  // vi.cpp
@@ -2646,11 +2652,6 @@ static void DrawTvSettings() {
                            "%s  %s", i == row ? ">" : " ", labels[i]);
     }
     ImGui::Separator();
-    uint32_t shadersDone = 0, shadersTotal = 0;
-    aurora_get_warm_progress(&shadersDone, &shadersTotal);
-    if (shadersDone < shadersTotal) {
-        ImGui::TextDisabled("Shaders ready for later levels: %u of %u", shadersDone, shadersTotal);
-    }
     ImGui::TextDisabled("Touch up/down and click to select");
     ImGui::TextDisabled("Menu + Play/Pause to close");
     ImGui::End();
@@ -2782,9 +2783,24 @@ void DrawShaderLoading(uint32_t built, uint32_t total, const char* note = nullpt
 // nearer 4 cores ended this screen sooner but left the window frozen on it, or hitched the logos.
 #if MKW_HOST_TVOS
 namespace {
-// Apple TV: every shader the game is known to use is built here, before it starts, so none is compiled
-// (a pause) in the middle of the game. On an A8 that is about four minutes after a first install, when
-// the system has none of them saved, and seconds after that. Leaving early loses nothing already built.
+// What the system's compiled shaders belong to: this very executable, and this tvOS.
+std::string TvShaderCacheKey() {
+    char os[64] = {};
+    size_t size = sizeof(os) - 1;
+    sysctlbyname("kern.osversion", os, &size, nullptr, 0);
+    const char* base = SDL_GetBasePath();
+    const std::filesystem::path executable = std::filesystem::path(base != nullptr ? base : "") / "WiiCompiled";
+    std::error_code error;
+    const auto bytes = std::filesystem::file_size(executable, error);
+    // libc++ counts file times in a type std::to_string has no overload for.
+    const auto time = static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
+        std::filesystem::last_write_time(executable, error).time_since_epoch()).count());
+    return std::string(os) + " " + std::to_string(bytes) + " " + std::to_string(time);
+}
+
+// Apple TV: every shader the game is known to use is compiled here, before it starts, so that none is
+// (a pause) in the middle of the game: about four minutes on an A8. The system keeps the results, so
+// it is done once for each installed version; the note of that lies beside them in the caches.
 void RunTvShaderLoading() {
     using Clock = std::chrono::steady_clock;
     const auto seconds = [](Clock::duration d) { return std::chrono::duration<double>(d).count(); };
@@ -2792,7 +2808,17 @@ void RunTvShaderLoading() {
     if (off != nullptr && off[0] == '0') {
         return;
     }
-    aurora_set_warm_pipelines_allowed(true, true);
+    const std::filesystem::path notePath = RuntimeConfigFile::ResolveConfigPath().parent_path() / "Cache" / "shaders_ready";
+    const std::string key = TvShaderCacheKey();
+    std::string ready;
+    if (std::ifstream file(notePath); file) {
+        std::getline(file, ready);
+    }
+    if (ready == key) {
+        aurora_finish_warm_pipelines();
+        return;
+    }
+    aurora_start_warm_pipelines();
     const auto start = Clock::now();
     auto lastProgress = start;
     uint32_t last = 0, total = 0;
@@ -2819,10 +2845,10 @@ void RunTvShaderLoading() {
         if (elapsed > 4.0 && done > 0) {
             const double left = elapsed / done * (total - std::min(done, total));
             if (left > 90.0) {
-                std::snprintf(note, sizeof(note), "About %d minutes left. The next start will be much faster.",
+                std::snprintf(note, sizeof(note), "About %d minutes left. This is only needed once.",
                               static_cast<int>(left / 60.0 + 0.5));
             } else if (left > 15.0) {
-                std::snprintf(note, sizeof(note), "About a minute left. The next start will be much faster.");
+                std::snprintf(note, sizeof(note), "About a minute left. This is only needed once.");
             }
         }
         if (BeginAuroraFrame()) {
@@ -2832,12 +2858,17 @@ void RunTvShaderLoading() {
         }
         SDL_Delay(done + 300 < total ? 100 : 33);
     }
-    aurora_set_warm_pipelines_allowed(false, false);
+    const bool complete = aurora_finish_warm_pipelines();
+    if (complete) {
+        std::ofstream file(notePath, std::ios::trunc);
+        file << key << '\n';
+    }
     UpdateAuroraAndProcessEvents();
     if (BeginAuroraFrame()) {  // as below: the game's first GX commands need a frame to go into
         g_auroraFrameActive.store(true, std::memory_order_release);
     }
-    RT_LOGF(RT_TAG_RUNTIME, "shader loading screen: %u pipelines, %.1f s\n", total, seconds(Clock::now() - start));
+    RT_LOGF(RT_TAG_RUNTIME, "shader loading screen: %u pipelines, %.1f s, %s\n", total, seconds(Clock::now() - start),
+            complete ? "complete" : "not complete");
 }
 } // namespace
 #endif

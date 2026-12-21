@@ -62,6 +62,8 @@ inline bool valid_pipeline_config(const PipelineConfig& config) noexcept {
 }
 
 wgpu::RenderPipeline create_pipeline([[maybe_unused]] const PipelineConfig& config);
+// Without keeping its shader module for other pipelines: for one that is compiled only to be cached.
+wgpu::RenderPipeline create_pipeline_uncached(const PipelineConfig& config);
 void clear_shader_module_cache();
 
 // Per-pass encoder state carried across the draws of one render pass, so the replay loop can elide Dawn calls that would re-bind what is already bound.
