@@ -426,12 +426,21 @@ Intent PadIntent(uint32_t chan, const PADStatus& pad, SDL_Gamepad* gamepad) {
     };
     const bool leftTriggerTaken = taken(SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
     const bool rightTriggerTaken = taken(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
-    const bool leftBit = (b & PAD_TRIGGER_L) != 0 && !(leftTriggerTaken && !PadButtonExplicitlyMapped(chan, PAD_TRIGGER_L));
-    const bool rightBit = (b & PAD_TRIGGER_R) != 0 && !(rightTriggerTaken && !PadButtonExplicitlyMapped(chan, PAD_TRIGGER_R));
+    // The bumpers tilt, beside the right stick, unless the settings give that side's tilt, or that
+    // bumper, something else. A bumper that tilts is not also the shake or "-" it maps to as a pad button.
+    const auto bumper = [&](const RemoteBinding& tilt, SDL_GamepadButton button) {
+        return gamepad != nullptr && !tilt.configured &&
+               !(shake.configured && shake.native == static_cast<uint32_t>(button)) &&
+               aurora::sdl::GetGamepadButton(gamepad, button);
+    };
+    const bool leftBumper = bumper(tiltLeft, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    const bool rightBumper = bumper(tiltRight, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    const bool leftBit = (b & PAD_TRIGGER_L) != 0 && !leftBumper && !(leftTriggerTaken && !PadButtonExplicitlyMapped(chan, PAD_TRIGGER_L));
+    const bool rightBit = (b & PAD_TRIGGER_R) != 0 && !rightBumper && !(rightTriggerTaken && !PadButtonExplicitlyMapped(chan, PAD_TRIGGER_R));
     if ((pad.extButton & PAD_BUTTON_BACK) != 0 || leftBit || (!leftTriggerTaken && pad.triggerLeft >= kTriggerThreshold)) {
         intent.buttons |= kWpadMinus;
     }
-    intent.shake = (b & PAD_TRIGGER_Z) != 0 || rightBit || (!rightTriggerTaken && pad.triggerRight >= kTriggerThreshold);
+    intent.shake = ((b & PAD_TRIGGER_Z) != 0 && !rightBumper) || rightBit || (!rightTriggerTaken && pad.triggerRight >= kTriggerThreshold);
     if (shake.configured && NativeInputValue(gamepad, shake.native) >= 0.5f) {
         intent.shake = true;
     }
@@ -445,6 +454,9 @@ Intent PadIntent(uint32_t chan, const PADStatus& pad, SDL_Gamepad* gamepad) {
     } else {
         const float x = static_cast<float>(pad.substickX) / 127.0f;
         intent.tilt = std::fabs(x) < kTiltDeadZone ? 0.0f : std::clamp(x, -1.0f, 1.0f);
+    }
+    if (leftBumper != rightBumper) {
+        intent.tilt = rightBumper ? 1.0f : -1.0f;
     }
     return intent;
 }
