@@ -22,7 +22,7 @@
 //
 // Gamepads (aurora's default GameCube mapping): left stick or D-pad moves, south button jumps,
 // east and west run, north is A, Start is +, Back or left trigger is -, right trigger shakes,
-// and the bumpers or the right stick tilt by default. F10 > Controller settings can bind tilt left/right to
+// and the right stick tilts by default, as do the bumpers, a step further with each press. F10 > Controller settings can bind tilt left/right to
 // another input, such as LT/L2 and RT/R2.
 namespace VirtualRemote {
 #if MKW_HOST_TVOS

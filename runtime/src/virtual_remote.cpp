@@ -398,6 +398,34 @@ bool PadButtonExplicitlyMapped(uint32_t chan, PADButton button) {
     return false;
 }
 
+// The bumpers tilt in steps: each press leans the remote one step further that way, where it stays; the
+// other bumper steps back. Held, a bumper keeps stepping. Both together, or the right stick, level it.
+struct BumperTilt {
+    static constexpr int kSteps = 4;  // presses from level to full tilt
+    static constexpr uint64_t kRepeatDelayMs = 350, kRepeatMs = 120;
+    int step = 0;
+    int held = 0;  // -1 left, 1 right, 0 none or both
+    uint64_t nextMs = 0;
+
+    float Update(bool left, bool right, bool stick, uint64_t now) {
+        const int dir = (right ? 1 : 0) - (left ? 1 : 0);
+        if (stick || (left && right)) {
+            step = 0;
+        } else if (dir != 0 && !m_both && (dir != held || now >= nextMs)) {
+            nextMs = now + (dir != held ? kRepeatDelayMs : kRepeatMs);
+            step = std::clamp(step + dir, -kSteps, kSteps);
+        }
+        // Letting go of both one after the other is not a press of the last one.
+        m_both = (left && right) || (m_both && (left || right));
+        held = dir;
+        return static_cast<float>(step) / kSteps;
+    }
+
+private:
+    bool m_both = false;
+};
+std::array<BumperTilt, PAD_MAX_CONTROLLERS> g_bumperTilt{};
+
 // A GameCube-style pad state (after the user's remapping) as the sideways remote. `gamepad` is the SDL
 // pad behind it, for the tilt and shake inputs picked in the settings (null: only the defaults).
 Intent PadIntent(uint32_t chan, const PADStatus& pad, SDL_Gamepad* gamepad) {
@@ -455,8 +483,9 @@ Intent PadIntent(uint32_t chan, const PADStatus& pad, SDL_Gamepad* gamepad) {
         const float x = static_cast<float>(pad.substickX) / 127.0f;
         intent.tilt = std::fabs(x) < kTiltDeadZone ? 0.0f : std::clamp(x, -1.0f, 1.0f);
     }
-    if (leftBumper != rightBumper) {
-        intent.tilt = rightBumper ? 1.0f : -1.0f;
+    const float steps = g_bumperTilt[chan].Update(leftBumper, rightBumper, intent.tilt != 0.0f, SDL_GetTicks());
+    if (intent.tilt == 0.0f) {
+        intent.tilt = steps;
     }
     return intent;
 }
