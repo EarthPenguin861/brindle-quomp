@@ -31,7 +31,9 @@
 
 #if !defined(MKW_PHONE_NO_TLS)
 #include <mbedtls/build_info.h>
+#include <mbedtls/bignum.h>
 #include <mbedtls/ctr_drbg.h>
+#include <mbedtls/ecp.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
@@ -207,13 +209,47 @@ void WriteFile(const std::string& path, const unsigned char* data, size_t size, 
     ::close(fd);
 }
 
+// A new P-256 key as a SEC1 ECPrivateKey DER (version, private scalar, curve OID, public point), built from the
+// raw numbers so that only long-stable mbed TLS calls are needed.
+bool MakeSec1Key(std::vector<unsigned char>& der) {
+    mbedtls_ecp_keypair pair;
+    mbedtls_ecp_group group;
+    mbedtls_mpi scalar;
+    mbedtls_ecp_point point;
+    mbedtls_ecp_keypair_init(&pair);
+    mbedtls_ecp_group_init(&group);
+    mbedtls_mpi_init(&scalar);
+    mbedtls_ecp_point_init(&point);
+    unsigned char priv[32], pub[65];
+    size_t pubLength = 0;
+    bool ok = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, &pair, LockedRandom, nullptr) == 0 &&
+              mbedtls_ecp_export(&pair, &group, &scalar, &point) == 0 &&
+              mbedtls_mpi_write_binary(&scalar, priv, sizeof(priv)) == 0 &&
+              mbedtls_ecp_point_write_binary(&group, &point, MBEDTLS_ECP_PF_UNCOMPRESSED, &pubLength, pub, sizeof(pub)) == 0 &&
+              pubLength == sizeof(pub);
+    if (ok) {
+        static const unsigned char kHead[] = {0x30, 0x77, 0x02, 0x01, 0x01, 0x04, 0x20};
+        static const unsigned char kCurve[] = {0xA0, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07,
+                                               0xA1, 0x44, 0x03, 0x42, 0x00};
+        der.assign(kHead, kHead + sizeof(kHead));
+        der.insert(der.end(), priv, priv + sizeof(priv));
+        der.insert(der.end(), kCurve, kCurve + sizeof(kCurve));
+        der.insert(der.end(), pub, pub + sizeof(pub));
+    }
+    mbedtls_ecp_point_free(&point);
+    mbedtls_mpi_free(&scalar);
+    mbedtls_ecp_group_free(&group);
+    mbedtls_ecp_keypair_free(&pair);
+    return ok;
+}
+
 // Makes a fresh key and certificate (valid one year, SAN = the TV's address and localhost) into `tls`.
 bool GenerateIdentity(TlsShared& tls, const std::string& address, std::vector<unsigned char>& certDer,
                       std::vector<unsigned char>& keyDer) {
+    if (!MakeSec1Key(keyDer)) return false;
     mbedtls_pk_free(&tls.key);
     mbedtls_pk_init(&tls.key);
-    if (mbedtls_pk_setup(&tls.key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) != 0) return false;
-    if (mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(tls.key), LockedRandom, nullptr) != 0) return false;
+    if (mbedtls_pk_parse_key(&tls.key, keyDer.data(), keyDer.size(), nullptr, 0, LockedRandom, nullptr) != 0) return false;
 
     mbedtls_x509write_cert crt;
     mbedtls_x509write_crt_init(&crt);
@@ -269,10 +305,6 @@ bool GenerateIdentity(TlsShared& tls, const std::string& address, std::vector<un
         const int length = mbedtls_x509write_crt_der(&crt, buffer.data(), buffer.size(), LockedRandom, nullptr);
         if (length <= 0) break;
         certDer.assign(buffer.end() - length, buffer.end());
-        std::vector<unsigned char> keyBuffer(512);
-        const int keyLength = mbedtls_pk_write_key_der(&tls.key, keyBuffer.data(), keyBuffer.size());
-        if (keyLength <= 0) break;
-        keyDer.assign(keyBuffer.end() - keyLength, keyBuffer.end());
         ok = true;
     } while (false);
     mbedtls_x509write_crt_free(&crt);

@@ -2538,7 +2538,9 @@ static void DrawPhonePairing() {
         }
         ImGui::Dummy({cell * total, cell * total});
         ImGui::TextUnformatted("Scan this with your phone's camera.");
-        ImGui::TextDisabled("%s", PhoneServer::HostText().c_str());
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextDisabled("%s", url.c_str());  // the same address, for typing it in
+        ImGui::SetWindowFontScale(1.7f);
         if (PhoneServer::TlsAvailable()) {
             ImGui::TextDisabled("The phone warns about the certificate (the TV made it itself):");
             ImGui::TextDisabled("choose Advanced / Show Details, then continue.");
