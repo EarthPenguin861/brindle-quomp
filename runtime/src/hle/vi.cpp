@@ -628,7 +628,8 @@ void AllowShaderWarming() {
         return;
     }
     aurora_set_warm_pipelines_allowed((sceneWord & 0xFFFFu) != kSceneStage ||
-                                      GameMenus::HasProfile(kProfileOpeningTitle));
+                                          GameMenus::HasProfile(kProfileOpeningTitle),
+                                      false);
 }
 #endif
 

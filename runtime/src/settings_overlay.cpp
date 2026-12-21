@@ -133,7 +133,9 @@ int g_displayMode = [] {
     }
     return static_cast<int>(AURORA_DISPLAY_MODE_WINDOWED);
 }();
-bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
+// Not on tvOS: every known shader is built before the game starts there (RunShaderLoadingScreen), and a
+// new one is waited for, so nothing is ever missing from the picture.
+bool g_skipUnreadyPipelines = !MKW_HOST_TVOS && RuntimeConfigFile::SkipUnreadyPipelines(true);
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
 // The Performance Monitor (FPS counter and frametime graph in one), off unless turned on. Configs
 // from before it had the two apart; either one on turns it on.
@@ -2661,7 +2663,7 @@ static void DrawTvSettings() {
     ImGui::Separator();
     uint32_t shadersDone = 0, shadersTotal = 0;
     aurora_get_warm_progress(&shadersDone, &shadersTotal);
-    if (shadersTotal != 0) {
+    if (shadersDone < shadersTotal) {
         ImGui::TextDisabled("Shaders ready for later levels: %u of %u", shadersDone, shadersTotal);
     }
     ImGui::TextDisabled("Touch up/down and click to select");
@@ -2737,7 +2739,7 @@ double ProcessCpuSeconds() noexcept {
 #endif
 }
 
-void DrawShaderLoading(uint32_t built, uint32_t total) {
+void DrawShaderLoading(uint32_t built, uint32_t total, const char* note = nullptr) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->Pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(viewport->Size, ImGuiCond_Always);
@@ -2774,6 +2776,11 @@ void DrawShaderLoading(uint32_t built, uint32_t total) {
         ImGui::SetCursorPos(ImVec2((viewport->Size.x - countSize.x) * 0.5f,
                                    barMax.y - viewport->Pos.y + countSize.y * 0.6f));
         ImGui::TextUnformatted(count);
+        if (note != nullptr && note[0] != '\0') {
+            ImGui::SetCursorPos(ImVec2((viewport->Size.x - ImGui::CalcTextSize(note).x) * 0.5f,
+                                       barMax.y - viewport->Pos.y + countSize.y * 2.4f));
+            ImGui::TextDisabled("%s", note);
+        }
     }
     ImGui::End();
     ImGui::PopStyleColor();
@@ -2788,7 +2795,73 @@ void DrawShaderLoading(uint32_t built, uint32_t total) {
 // first frame, which waits for the driver as before), so its logos play as smoothly as before.
 // Measured: first game frame at ~9.7 s against ~9.3 s handing everything over at once; a busy level
 // nearer 4 cores ended this screen sooner but left the window frozen on it, or hitched the logos.
+#if MKW_HOST_TVOS
+namespace {
+// Apple TV: every shader the game is known to use is built here, before it starts, so none is compiled
+// (a pause) in the middle of the game. On an A8 that is about four minutes after a first install, when
+// the system has none of them saved, and seconds after that. Leaving early loses nothing already built.
+void RunTvShaderLoading() {
+    using Clock = std::chrono::steady_clock;
+    const auto seconds = [](Clock::duration d) { return std::chrono::duration<double>(d).count(); };
+    const char* off = std::getenv("NSMBW_WARM_SHADERS");
+    if (off != nullptr && off[0] == '0') {
+        return;
+    }
+    aurora_set_warm_pipelines_allowed(true, true);
+    const auto start = Clock::now();
+    auto lastProgress = start;
+    uint32_t last = 0, total = 0;
+    for (;;) {
+        UpdateAuroraAndProcessEvents();
+        uint32_t built = 0, startup = 0, warmed = 0, warmTotal = 0;
+        aurora_get_prewarm_progress(&built, &startup);
+        aurora_get_warm_progress(&warmed, &warmTotal);
+        const uint32_t done = built + warmed;
+        total = startup + warmTotal;
+        const auto now = Clock::now();
+        if (done >= total && aurora_get_queued_pipeline_count() == 0) {
+            break;
+        }
+        if (done != last) {
+            last = done;
+            lastProgress = now;
+        } else if (now - lastProgress > std::chrono::minutes(1)) {
+            RT_LOGF(RT_TAG_RUNTIME, "shader loading stopped at %u of %u: no progress for a minute\n", done, total);
+            break;
+        }
+        char note[96] = {};
+        const double elapsed = seconds(now - start);
+        if (elapsed > 4.0 && done > 0) {
+            const double left = elapsed / done * (total - std::min(done, total));
+            if (left > 90.0) {
+                std::snprintf(note, sizeof(note), "About %d minutes left. The next start will be much faster.",
+                              static_cast<int>(left / 60.0 + 0.5));
+            } else if (left > 15.0) {
+                std::snprintf(note, sizeof(note), "About a minute left. The next start will be much faster.");
+            }
+        }
+        if (BeginAuroraFrame()) {
+            aurora_wait_for_frame_worker();
+            DrawShaderLoading(done, total, note);
+            aurora_end_frame();
+        }
+        SDL_Delay(done + 300 < total ? 100 : 33);
+    }
+    aurora_set_warm_pipelines_allowed(false, false);
+    UpdateAuroraAndProcessEvents();
+    if (BeginAuroraFrame()) {  // as below: the game's first GX commands need a frame to go into
+        g_auroraFrameActive.store(true, std::memory_order_release);
+    }
+    RT_LOGF(RT_TAG_RUNTIME, "shader loading screen: %u pipelines, %.1f s\n", total, seconds(Clock::now() - start));
+}
+} // namespace
+#endif
+
 void RunShaderLoadingScreen() noexcept {
+#if MKW_HOST_TVOS
+    RunTvShaderLoading();
+    return;
+#endif
     if (!aurora_prewarm_held()) {
         return;
     }

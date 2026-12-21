@@ -106,14 +106,16 @@ static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
 
 #if defined(__APPLE__) && TARGET_OS_TV
 #define AURORA_WARM_PIPELINES 1
-// tvOS: startup builds only the first StartupPipelines cached recipes, as an A8 compiles a few a
-// second. The rest wait here and are built one at a time, at low priority, whenever the runtime allows
-// it (menus, movies, the world map; not in a course), so a new world finds its shaders ready. They are
+// tvOS: the cached recipes after the first StartupPipelines wait here. The runtime's loading screen has
+// them all built before the game starts, on both cores (g_warmFast). Should any be left, they are built
+// one at a time, at low priority, whenever the runtime allows it (not in a course). They are
 // in neither g_pendingPipelines nor queuedPipelines until a worker takes them: a draw that needs one
 // earlier queues it as usual, and it is skipped here. Guarded by g_pipelineMutex.
 constexpr size_t StartupPipelines = 192;
 static std::deque<PendingPipeline> g_warmPipelines;
 static bool g_warmAllowed = false;
+static bool g_warmFast = false;
+static size_t g_activeWarm = 0;
 static std::atomic<uint32_t> g_warmTotal{0}, g_warmDone{0};
 // Below the first, warmed pipelines are compiled for the system's shader cache but not kept; below the
 // second, warming stops for this run.
@@ -1036,6 +1038,7 @@ static void build_warm_pipeline(std::unique_lock<std::mutex>& lock) {
     Log.info("Stopped preparing shaders ahead: {} MiB of memory left, {} not prepared", freeBytes >> 20,
              g_warmPipelines.size() + 1);
     g_warmPipelines.clear();
+    g_warmTotal.store(g_warmDone.load() + static_cast<uint32_t>(g_activeWarm));  // nothing more to wait for
     return;
   }
   if (wanted) {
@@ -1043,13 +1046,16 @@ static void build_warm_pipeline(std::unique_lock<std::mutex>& lock) {
     if (keep) {
       g_pendingPipelines.insert(warm.hash);
     }
+    ++g_activeWarm;
+    const bool fast = g_warmFast;
     lock.unlock();
-    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    pthread_set_qos_class_self_np(fast ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY, 0);
     void* pool = objc_autoreleasePoolPush();
     auto pipeline = warm.create();
     objc_autoreleasePoolPop(pool);
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
     lock.lock();
+    --g_activeWarm;
     if (keep) {
       if (g_pipelines
               .try_emplace(warm.hash,
@@ -1085,7 +1091,8 @@ static void pipeline_worker() {
                 g_activeBackgroundPipelineWorkers < MaxBackgroundPipelineWorkers &&
                 (!g_prewarmHeld || g_prewarmBudget > 0)) ||
 #if AURORA_WARM_PIPELINES
-               (g_warmAllowed && g_backgroundPipelines.empty() && !g_warmPipelines.empty()) ||
+               (g_warmAllowed && g_backgroundPipelines.empty() && !g_warmPipelines.empty() &&
+                (g_warmFast || g_activeWarm == 0)) ||
 #endif
                g_pipelineThreadEnd;
       });
@@ -1139,6 +1146,9 @@ static void build_synchronous_pipelines_for_frame() {
 }
 
 static size_t pipeline_worker_count() {
+#if AURORA_WARM_PIPELINES
+  return 2;  // both cores while the loading screen runs; in the game only for shaders being waited for
+#endif
   const size_t logicalProcessors = std::thread::hardware_concurrency();
   if (logicalProcessors == 0) {
     return 1;
@@ -1340,6 +1350,7 @@ void shutdown_pipeline_cache() {
 #if AURORA_WARM_PIPELINES
   g_warmPipelines.clear();
   g_warmAllowed = false;
+  g_warmFast = false;
   g_warmTotal = 0;
   g_warmDone = 0;
 #endif
@@ -1382,20 +1393,22 @@ void prewarm_release(uint32_t count) noexcept {
   g_pipelineCv.notify_all();
 }
 
-void set_warm_allowed(bool allowed) noexcept {
+void set_warm_allowed(bool allowed, bool fast) noexcept {
 #if AURORA_WARM_PIPELINES
   {
     std::lock_guard lock{g_pipelineMutex};
-    if (g_warmAllowed == allowed) {
+    if (g_warmAllowed == allowed && g_warmFast == fast) {
       return;
     }
     g_warmAllowed = allowed;
+    g_warmFast = fast;
   }
   if (allowed) {
     g_pipelineCv.notify_all();
   }
 #else
   (void)allowed;
+  (void)fast;
 #endif
 }
 
@@ -1489,7 +1502,7 @@ bool aurora_prewarm_held() { return aurora::gfx::prewarm_held(); }
 
 void aurora_prewarm_release(uint32_t count) { aurora::gfx::prewarm_release(count); }
 
-void aurora_set_warm_pipelines_allowed(bool allowed) { aurora::gfx::set_warm_allowed(allowed); }
+void aurora_set_warm_pipelines_allowed(bool allowed, bool fast) { aurora::gfx::set_warm_allowed(allowed, fast); }
 
 void aurora_get_warm_progress(uint32_t* done, uint32_t* total) { aurora::gfx::warm_progress(*done, *total); }
 

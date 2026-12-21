@@ -88,9 +88,10 @@ uint32_t aurora_get_queued_pipeline_count();
 // own loading screen meanwhile and releases them a batch at a time.
 bool aurora_prewarm_held();
 void aurora_prewarm_release(uint32_t count);
-// tvOS: lets the pipelines left out at startup be built in the background, one at a time (the embedder
-// allows it outside gameplay), and how many of them are done. No-ops, and zeros, elsewhere.
-void aurora_set_warm_pipelines_allowed(bool allowed);
+// tvOS: lets the cached pipelines beyond the first few be built: `fast`, on every core (the embedder's
+// loading screen), else one at a time at low priority; and how many of them are done, which reaches the
+// total when no more will be. No-ops, and zeros, elsewhere.
+void aurora_set_warm_pipelines_allowed(bool allowed, bool fast);
 void aurora_get_warm_progress(uint32_t* done, uint32_t* total);
 // Cached pipelines built so far, and how many there are to build.
 void aurora_get_prewarm_progress(uint32_t* built, uint32_t* total);
