@@ -63,5 +63,11 @@
 	-->
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Bluetooth is used only to talk to game controllers.</string>
+	<!--
+	  "Pair phone" (settings overlay) serves a controller page to phones on the local network.
+	  Nothing listens until the user opens that screen.
+	-->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Phones on your network can act as Wii Remotes after you pair them from the settings menu.</string>
 </dict>
 </plist>

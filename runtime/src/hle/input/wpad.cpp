@@ -5,6 +5,10 @@
 #include "runtime_log.h"
 #include "hle/controller_status_contract.h"
 #include "wii_remote_input.h"
+#include "platform/apple_target.h"
+#if MKW_HOST_TVOS
+#include "phone_remote.h"
+#endif
 #include "wpad_speaker.h"
 #include "bt_passthrough.h"
 
@@ -294,6 +298,9 @@ extern "C" void WPADControlMotor_HLE(uint32_t chan, uint32_t command)
         aurora::sdl::RumbleGamepad(pad, on ? kControllerLow : 0, on ? kControllerHigh : 0, on ? 2000 : 0);
         return;
     }
+#if MKW_HOST_TVOS
+    PhoneRemote::Hub::Instance().SetRumble(chan, on);  // a paired phone vibrates (the page uses navigator.vibrate)
+#endif
 #if defined(__ANDROID__)
     if (chan == 0) {
         AndroidBridge::Vibrate(on);

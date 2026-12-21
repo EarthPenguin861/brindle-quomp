@@ -8,6 +8,7 @@
 #include "netplay/game_menus.h"
 #include "netplay_session.h"
 #include "pad_combos.h"
+#include "phone_remote.h"
 #include "prompt_style.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
@@ -531,12 +532,43 @@ void ApplyMotion(Motion& motion, const Intent& intent, WiiRemoteInput::KpadSampl
     }
 }
 
+#if MKW_HOST_TVOS
+// A phone paired through "Pair phone" (phone_remote.h): its page sends buttons in the sideways layout (screen
+// directions), the accelerometer in m/s^2 and a shake. Tilt and shake are the Siri Remote's sideways hold.
+bool PhoneIntent(uint32_t chan, Intent& intent) {
+    PhoneRemote::PhoneInput input;
+    if (!PhoneRemote::Hub::Instance().Read(chan, PhoneRemote::NowMs(), input)) {
+        return false;
+    }
+    using namespace PhoneRemote;
+    if (input.buttons & kBtnLeft) intent.buttons |= kScreenLeft;
+    if (input.buttons & kBtnRight) intent.buttons |= kScreenRight;
+    if (input.buttons & kBtnUp) intent.buttons |= kScreenUp;
+    if (input.buttons & kBtnDown) intent.buttons |= kScreenDown;
+    if (input.buttons & kBtnOne) intent.buttons |= kWpadOne;
+    if (input.buttons & kBtnTwo) intent.buttons |= kWpadTwo;
+    if (input.buttons & kBtnA) intent.buttons |= kWpadA;
+    if (input.buttons & kBtnB) intent.buttons |= 0x0400;     // WPAD_BUTTON_B
+    if (input.buttons & kBtnPlus) intent.buttons |= kWpadPlus;
+    if (input.buttons & kBtnMinus) intent.buttons |= kWpadMinus;
+    if (input.buttons & kBtnHome) intent.buttons |= 0x8000;  // WPAD_BUTTON_HOME
+    intent.shake = intent.shake || input.shake;
+    intent.tilt = NormalizeTilt(input.tiltDegrees);
+    return true;
+}
+#endif
+
 void AnnounceLocked(uint32_t chan, int port, bool pad) {
     if (g_announced[chan]) {
         return;
     }
     g_announced[chan] = true;
     const char* source = port < 0 ? "Siri Remote" : "keyboard";
+#if MKW_HOST_TVOS
+    if (chan != 0 && !pad) {
+        source = "phone";
+    }
+#endif
     if (pad) {
         const s32 index = PADGetIndexForPort(port);
         SDL_Gamepad* gamepad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
@@ -580,7 +612,15 @@ bool Present(uint32_t chan) {
     std::lock_guard<std::mutex> lock(g_mutex);
     RefreshPadsLocked();
     const int port = PadPortLocked(chan);
-    return chan == 0 || (port >= 0 && g_pads[port].err == PAD_ERR_NONE);
+    const bool pad = port >= 0 && g_pads[port].err == PAD_ERR_NONE;
+#if MKW_HOST_TVOS
+    // Phones take the channels no controller holds; tell the hub which those are.
+    PhoneRemote::Hub::Instance().NoteGameController(chan, pad);
+    if (!pad && chan != 0 && PhoneRemote::Hub::Instance().Present(chan, PhoneRemote::NowMs())) {
+        return true;
+    }
+#endif
+    return chan == 0 || pad;
 }
 
 bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
@@ -591,7 +631,13 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
     RefreshPadsLocked();
     const int port = PadPortLocked(chan);
     const bool pad = port >= 0 && g_pads[port].err == PAD_ERR_NONE;
-    if (chan != 0 && !pad) {
+    Intent phoneIntent;
+    bool phone = false;
+#if MKW_HOST_TVOS
+    PhoneRemote::Hub::Instance().NoteGameController(chan, pad);
+    phone = chan != 0 && PhoneIntent(chan, phoneIntent);
+#endif
+    if (chan != 0 && !pad && !phone) {
         return false;
     }
     AnnounceLocked(chan, port, pad);
@@ -652,6 +698,15 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         merge(touch);
     }
     // Reverse Tilt QoL: whatever the tilt came from (motion sensors, a stick, keys), mirrored.
+#if MKW_HOST_TVOS
+    if (phone) {
+        intent.buttons |= phoneIntent.buttons;
+        intent.shake = intent.shake || phoneIntent.shake;
+        if (phoneIntent.tilt != 0.0f) {
+            intent.tilt = phoneIntent.tilt;
+        }
+    }
+#endif
     if (Keybinds::ReverseTilt()) {
         intent.tilt = -intent.tilt;
     }

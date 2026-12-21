@@ -257,6 +257,9 @@ set_source_files_properties(${MKW_PPC_SEMANTIC_RUNTIME_SOURCES} PROPERTIES
     SKIP_UNITY_BUILD_INCLUSION ON
     SKIP_PRECOMPILE_HEADERS ON
     COMPILE_OPTIONS "${MKW_TRANSLATED_PPC_FP_OPTIONS}")
+# The phone remote's parsers use short file-local helper names (Lower, Trim, Json...); keep them out of the unity batches.
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/phone_remote.cpp" "${CMAKE_CURRENT_LIST_DIR}/src/qr_code.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # The NSMBW sampling profiler includes <windows.h>; keep it out of the unity batches.
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/guest_profiler.cpp" PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # The game picker includes <windows.h> and the shell's headers (Windows), or Dear ImGui's SDL backends
@@ -517,6 +520,20 @@ add_executable(nsmbw_combo_engine_tests "${CMAKE_CURRENT_LIST_DIR}/tests/combo_e
 target_include_directories(nsmbw_combo_engine_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_features(nsmbw_combo_engine_tests PRIVATE cxx_std_17)
 add_test(NAME nsmbw_combo_engine_tests COMMAND nsmbw_combo_engine_tests)
+
+add_executable(mkw_phone_remote_tests "${CMAKE_CURRENT_LIST_DIR}/tests/phone_remote_tests.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/phone_remote.cpp")
+target_include_directories(mkw_phone_remote_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+target_compile_features(mkw_phone_remote_tests PRIVATE cxx_std_17)
+set_target_properties(mkw_phone_remote_tests PROPERTIES UNITY_BUILD OFF)
+add_test(NAME mkw_phone_remote_tests COMMAND mkw_phone_remote_tests)
+
+add_executable(mkw_qr_code_tests "${CMAKE_CURRENT_LIST_DIR}/tests/qr_code_tests.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/qr_code.cpp")
+target_include_directories(mkw_qr_code_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+target_compile_features(mkw_qr_code_tests PRIVATE cxx_std_17)
+set_target_properties(mkw_qr_code_tests PROPERTIES UNITY_BUILD OFF)
+add_test(NAME mkw_qr_code_tests COMMAND mkw_qr_code_tests)
 
 add_executable(mkw_nand_save_tests "${CMAKE_CURRENT_LIST_DIR}/tests/nand_save_tests.cpp")
 target_include_directories(mkw_nand_save_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
