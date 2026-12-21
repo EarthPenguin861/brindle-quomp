@@ -2659,6 +2659,11 @@ static void DrawTvSettings() {
                            "%s  %s", i == row ? ">" : " ", labels[i]);
     }
     ImGui::Separator();
+    uint32_t shadersDone = 0, shadersTotal = 0;
+    aurora_get_warm_progress(&shadersDone, &shadersTotal);
+    if (shadersTotal != 0) {
+        ImGui::TextDisabled("Shaders ready for later levels: %u of %u", shadersDone, shadersTotal);
+    }
     ImGui::TextDisabled("Touch up/down and click to select");
     ImGui::TextDisabled("Menu + Play/Pause to close");
     ImGui::End();
