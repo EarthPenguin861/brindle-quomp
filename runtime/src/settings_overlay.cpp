@@ -2584,12 +2584,51 @@ static void DrawTvSettings() {
         r.touchX = static_cast<float>(vertical);
         r.touchY = static_cast<float>(horizontal);
     }
+    // Any controller: Menu + View opens and closes this, the D-pad or left stick moves, A selects, B closes.
+    // Read from SDL, as the game's own pad input is blocked while the settings are up.
+    static bool padChordHeld = false, padBackHeld = false;
+    bool padChord = false, padAnyChordKey = false, padBack = false;
+    for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
+        const s32 index = PADGetIndexForPort(port);
+        SDL_Gamepad* pad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
+        if (pad == nullptr) {
+            continue;
+        }
+        const auto held = [pad](SDL_GamepadButton button) { return aurora::sdl::GetGamepadButton(pad, button); };
+        const bool start = held(SDL_GAMEPAD_BUTTON_START), back = held(SDL_GAMEPAD_BUTTON_BACK);
+        padChord |= start && back;
+        padAnyChordKey |= start || back;
+        if (!g_topBarVisible) {
+            continue;
+        }
+        padBack |= held(SDL_GAMEPAD_BUTTON_EAST);
+        r.click |= held(SDL_GAMEPAD_BUTTON_SOUTH);
+        const float stick = static_cast<float>(aurora::sdl::GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
+        const bool up = held(SDL_GAMEPAD_BUTTON_DPAD_UP) || stick < -0.6f;
+        const bool down = held(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || stick > 0.6f;
+        if (up != down) {
+            r.touching = true;
+            r.touchX = up ? 1.0f : -1.0f;
+        }
+    }
+    const bool padToggle = padChord && !padChordHeld;
+    padChordHeld = padChord || (padChordHeld && padAnyChordKey);
+    const bool padClose = padBack && !padBackHeld;
+    padBackHeld = padBack;
     const auto frame = buttons.Update(r, g_topBarVisible, InputBindings::InputBlocked(), now, [] {
         return GameMenus::PauseMenuOpen() && !GameMenus::YesNoWaiting();
     }, softwarePlay);
     if (frame.exit) ExitForAuroraWindowClose();
     VirtualRemote::SetTvRemote(frame.game);
-    if (frame.toggle) SetTopBarVisible(!g_topBarVisible);
+    if (frame.toggle || padToggle) {
+        SetTopBarVisible(!g_topBarVisible);
+    } else if (padClose && g_topBarVisible) {
+        if (g_phonePairingOpen) {
+            ClosePhonePairing();
+        } else {
+            SetTopBarVisible(false);
+        }
+    }
     if (!g_topBarVisible) {
         moved = false;
         if (g_phonePairingOpen) ClosePhonePairing();
@@ -2654,6 +2693,7 @@ static void DrawTvSettings() {
     ImGui::Separator();
     ImGui::TextDisabled("Touch up/down and click to select");
     ImGui::TextDisabled("Menu + Play/Pause to close");
+    ImGui::TextDisabled("Controller: D-pad and A, Menu + View or B to close");
     ImGui::End();
 }
 #endif

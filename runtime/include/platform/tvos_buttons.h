@@ -76,4 +76,47 @@ private:
     uint64_t playReady = 0;
 };
 
+// A controller's Menu (+) and View (-) buttons, which together open the settings. Each is held back for a
+// moment, in case the other one follows; a shorter tap is still delivered, once let go.
+class PadChord {
+public:
+    struct Out {
+        bool plus = false, minus = false;
+    };
+
+    Out Update(bool start, bool back, uint64_t now) {
+        if (m_chord) {
+            m_chord = start || back;
+            return {};
+        }
+        if (start && back) {
+            m_chord = true;
+            m_start = m_back = {};
+            return {};
+        }
+        return {Hold(m_start, start, now), Hold(m_back, back, now)};
+    }
+    void Reset() { *this = {}; }
+
+private:
+    static constexpr uint64_t kWaitMs = 80, kTapMs = 50;
+    struct Key {
+        bool down = false;
+        uint64_t since = 0, tapUntil = 0;
+    };
+    static bool Hold(Key& key, bool down, uint64_t now) {
+        if (down) {
+            if (!key.down) key = {true, now, 0};
+            return now - key.since >= kWaitMs;
+        }
+        if (key.down) {
+            key.down = false;
+            if (now - key.since < kWaitMs) key.tapUntil = now + kTapMs;
+        }
+        return now < key.tapUntil;
+    }
+    Key m_start, m_back;
+    bool m_chord = false;
+};
+
 } // namespace SiriRemote

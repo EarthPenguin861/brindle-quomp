@@ -103,4 +103,26 @@ int main() {
     }
     r.menu = true;
     assert(buttons.Update(r, false, false, now + 98, [&] { return paused; }, true).toggle);
+
+    // A controller's Menu + View.
+    SiriRemote::PadChord pad;
+    uint64_t at = 1000;
+    auto step = [&](bool start, bool back, int ms) {
+        int plus = 0, minus = 0;
+        for (int i = 0; i < ms; i += 16, at += 16) {
+            const auto o = pad.Update(start, back, at);
+            plus += o.plus;
+            minus += o.minus;
+        }
+        return plus * 100 + minus;
+    };
+    assert(step(true, false, 48) == 0);    // Menu first, then View: neither reaches the game
+    assert(step(true, true, 300) == 0);
+    assert(step(false, true, 300) == 0);   // let go one by one
+    assert(step(false, false, 300) == 0);
+    assert(step(true, false, 32) == 0);    // a short tap arrives after it, once
+    const int tap = step(false, false, 300);
+    assert(tap >= 200 && tap <= 400 && tap % 100 == 0);
+    assert(step(false, true, 400) >= 18);  // held on its own
+    assert(step(false, false, 300) == 0);
 }

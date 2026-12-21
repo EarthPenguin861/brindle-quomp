@@ -1,5 +1,6 @@
 #include "platform/apple_target.h"
 #include "platform/siri_remote.h"
+#include "platform/tvos_buttons.h"
 #include "virtual_remote.h"
 
 #include "controller_button_names.h"
@@ -604,6 +605,31 @@ bool PhoneIntent(uint32_t chan, Intent& intent) {
 }
 #endif
 
+#if MKW_HOST_TVOS
+// Menu + View opens the settings (settings_overlay.cpp), so neither may reach the game first, nor any
+// button still held from the settings as they close: the controller starts again once all are let go.
+void FilterForSettings(uint32_t port, const PADStatus& pad, Intent& intent) {
+    static std::array<SiriRemote::PadChord, PAD_MAX_CONTROLLERS> chords;
+    static std::array<bool, PAD_MAX_CONTROLLERS> waiting{};
+    if (InputBindings::InputBlocked()) {
+        waiting[port] = true;
+    }
+    const bool start = (pad.button & PAD_BUTTON_START) != 0, back = (pad.extButton & PAD_BUTTON_BACK) != 0;
+    if (waiting[port]) {
+        waiting[port] = InputBindings::InputBlocked() || intent.buttons != 0 || intent.shake || start || back;
+        intent.buttons = 0;
+        intent.shake = false;
+        chords[port].Reset();
+        return;
+    }
+    const auto keys = chords[port].Update(start, back, SDL_GetTicks());
+    if (start || !keys.plus) intent.buttons &= ~kWpadPlus;
+    if (back) intent.buttons &= ~kWpadMinus;
+    if (keys.plus) intent.buttons |= kWpadPlus;
+    if (keys.minus) intent.buttons |= kWpadMinus;
+}
+#endif
+
 void AnnounceLocked(uint32_t chan, int port, bool pad) {
     if (g_announced[chan]) {
         return;
@@ -696,6 +722,9 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         const s32 padIndex = PADGetIndexForPort(port);
         SDL_Gamepad* padGamepad = padIndex >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(padIndex)) : nullptr;
         intent = PadIntent(port, g_pads[port], padGamepad);
+#if MKW_HOST_TVOS
+        FilterForSettings(port, g_pads[port], intent);
+#endif
         AddComboActions(PadCombos::Actions(port), intent);
         PromptStyle::NoteController(chan, intent.buttons);  // the prompts show this controller's buttons
         padMotion = ApplyControllerMotion(port, intent);
