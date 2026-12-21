@@ -93,6 +93,11 @@ SiriRemote::Sample g_remote{};
 
 int PadPortLocked(uint32_t channel) {
 #if MKW_HOST_TVOS
+    // A controller on the first SDL port is player 1 (only player 1 works NSMBW's menus); the Siri
+    // Remote then shares player 1 with buttons only. Without one, the remote is player 1.
+    if (g_pads[0].err == PAD_ERR_NONE) {
+        return static_cast<int>(channel);
+    }
     return SiriRemote::PadPort(channel, g_remote.remote);
 #else
     return static_cast<int>(channel);
@@ -682,11 +687,14 @@ bool Sample(uint32_t chan, WiiRemoteInput::KpadSample& sample) {
         if (remote.click) intent.buttons |= kWpadTwo;
         if (remote.playPause) intent.buttons |= kWpadOne;
         if (remote.menu) intent.buttons |= kWpadPlus;
-        // With the touch surface at the left, raising that end makes gravity.y negative.
-        const float sine = std::clamp(-remote.gravity[1], -1.0f, 1.0f);
-        if (remote.remote) intent.tilt = NormalizeTilt(std::asin(sine) * 57.29578f);
-        const auto& a = remote.userAcceleration;
-        intent.shake |= a[0]*a[0] + a[1]*a[1] + a[2]*a[2] > 1.69f;
+        // With the touch surface at the left, raising that end makes gravity.y negative. Motion only
+        // when the remote is player 1 on its own: a remote lying beside a controller must not steer.
+        if (!pad) {
+            const float sine = std::clamp(-remote.gravity[1], -1.0f, 1.0f);
+            if (remote.remote) intent.tilt = NormalizeTilt(std::asin(sine) * 57.29578f);
+            const auto& a = remote.userAcceleration;
+            intent.shake |= a[0]*a[0] + a[1]*a[1] + a[2]*a[2] > 1.69f;
+        }
     }
 #endif
     if (chan == 0) {
