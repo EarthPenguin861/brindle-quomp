@@ -167,6 +167,16 @@ typedef void (*AuroraFrameWorkerWaitCallback)();
 void aurora_set_frame_worker_wait_callback(AuroraFrameWorkerWaitCallback callback);
 void aurora_wait_for_frame_worker();
 bool aurora_wait_for_frame_worker_for(uint32_t timeoutMicros);
+// tvOS, summed since the last call: sealing (main thread), encoding and presenting (encode thread), the
+// main thread's waits for that thread, and from each frame's submit to the GPU finishing. Zeros elsewhere.
+typedef struct AuroraEncodeStats {
+  uint64_t sealNanos;
+  uint64_t encodeNanos;
+  uint64_t presentNanos;
+  uint64_t joinNanos;
+  uint64_t gpuLagNanos;
+} AuroraEncodeStats;
+void aurora_take_encode_stats(AuroraEncodeStats* stats);
 // Absolute schedule for the next sealed frame, on steady_clock: baseNanos anchors the group and
 // intervalNanos is the period, so slot k of N+1 fires at base + k*interval/(N+1). Zeros clear it.
 void aurora_set_present_schedule(uint64_t baseNanos, uint64_t intervalNanos);

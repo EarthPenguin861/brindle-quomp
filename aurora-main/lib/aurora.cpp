@@ -29,7 +29,7 @@
 #endif
 
 #include <atomic>
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <pthread.h>
 #endif
 #include <algorithm>
@@ -47,6 +47,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__APPLE__)
+extern "C" void* objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void* pool);
+#endif
 
 #ifdef AURORA_ENABLE_GX
 namespace aurora::gx {
@@ -1471,6 +1476,9 @@ wgpu::BindGroup encode_presentation_snapshot(wgpu::CommandEncoder& encoder,
 #endif
 
 void shutdown() noexcept {
+#if defined(SDL_PLATFORM_TVOS) && defined(AURORA_ENABLE_GX)
+  wait_for_encode_thread();
+#endif
   stop_frame_worker();
 #ifdef AURORA_ENABLE_GX
   stop_presenter();
@@ -1519,6 +1527,9 @@ bool begin_frame_impl(bool pumpEvents, ImGuiFramePolicy imguiPolicy, bool* imgui
           webgpu::g_graphicsConfig.surfaceConfiguration.width,
           webgpu::g_graphicsConfig.surfaceConfiguration.height);
   if (surfaceMutationRequired) {
+#if defined(SDL_PLATFORM_TVOS)
+    wait_for_encode_thread();
+#endif
     wait_for_presenter_idle();
     window::SurfaceLock surfaceLock;
     // Reconfiguring invalidates any image the presenter holds, so take the surface exclusively; a
@@ -2004,6 +2015,159 @@ bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame) noexcept {
 }
 #endif
 
+#if defined(SDL_PLATFORM_TVOS) && defined(AURORA_ENABLE_GX)
+// tvOS: the encode thread. The frame worker above also begins the next frame, which reaches UIKit
+// through SDL and ImGui, so it stays off on Apple platforms. Here the main thread keeps all of that:
+// it pumps events, seals the frame and begins the next one, and this thread only encodes, submits
+// and presents the sealed frame (which touches Dawn and the Metal layer, never the window). The main
+// thread joins before it draws the overlay, seals another frame, changes the surface or splits a
+// frame for a read-back: the same join points as the frame worker's DONE phase.
+namespace {
+struct EncodeThread {
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool started = false;           // main thread only
+  bool jobPending = false;        // guarded by mutex
+  std::atomic_bool idle{true};
+  std::atomic_bool imguiOwed{false};  // the next ImGui frame waits for the overlay's replay
+  pthread_t owner{};              // the main thread
+  gfx::SealedFrame sealedFrame;
+  SealedFrameContext ctx;
+};
+// Never destroyed: the detached thread waits on it until the process ends.
+EncodeThread& encode_thread() {
+  static auto* state = new EncodeThread();
+  return *state;
+}
+
+std::atomic<uint64_t> g_statSealNanos{0}, g_statEncodeNanos{0}, g_statPresentNanos{0}, g_statJoinNanos{0};
+std::atomic<uint64_t> g_statGpuLagNanos{0};
+
+uint64_t nanos_since(PresentClock::time_point start) {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(PresentClock::now() - start).count());
+}
+
+bool encode_thread_requested() noexcept {
+  // NSMBW_ENCODE_THREAD=0 encodes on the main thread as before.
+  static const bool wanted = [] {
+    const char* value = std::getenv("NSMBW_ENCODE_THREAD");
+    return (value == nullptr || value[0] != '0') && std::thread::hardware_concurrency() >= 2;
+  }();
+  return wanted && webgpu::g_backendType == wgpu::BackendType::Metal &&
+         g_device.HasFeature(wgpu::FeatureName::ImplicitDeviceSynchronization);
+}
+
+// Encode and present, timed for the fps log. On the encode thread, or inline without it.
+void encode_and_present(gfx::SealedFrame& sealedFrame, SealedFrameContext& ctx) {
+  const auto start = PresentClock::now();
+  auto jobs = encode_sealed_frame(sealedFrame, ctx);
+  g_statEncodeNanos.fetch_add(nanos_since(start), std::memory_order_relaxed);
+  const auto presentStart = PresentClock::now();
+  publish_presentations(std::move(jobs), ctx.interpolationActive);
+  g_statPresentNanos.fetch_add(nanos_since(presentStart), std::memory_order_relaxed);
+  // From the last submit to the GPU finishing it: near a frame's length means the GPU is the limit.
+  g_queue.OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous,
+                              [submitted = PresentClock::now()](wgpu::QueueWorkDoneStatus, wgpu::StringView) {
+                                g_statGpuLagNanos.fetch_add(nanos_since(submitted), std::memory_order_relaxed);
+                              });
+}
+
+void* encode_thread_main(void*) {
+  pthread_setname_np("NSMBW encode");
+  auto& state = encode_thread();
+  for (;;) {
+    {
+      std::unique_lock lock(state.mutex);
+      state.cv.wait(lock, [&] { return state.jobPending; });
+      state.jobPending = false;
+    }
+    void* pool = objc_autoreleasePoolPush();
+    webgpu::fail_if_device_lost();
+    encode_and_present(state.sealedFrame, state.ctx);
+    // Drop this frame's handles here rather than on the main thread at the next seal.
+    state.ctx = {};
+    objc_autoreleasePoolPop(pool);
+    {
+      std::lock_guard lock(state.mutex);
+      state.idle.store(true, std::memory_order_release);
+    }
+    state.cv.notify_all();
+  }
+  return nullptr;
+}
+
+bool start_encode_thread() {
+  auto& state = encode_thread();
+  if (state.started) {
+    return true;
+  }
+  state.owner = pthread_self();
+  pthread_attr_t attributes;
+  pthread_attr_init(&attributes);
+  // Dawn's encoder and Metal need more than a secondary thread's default 512 KiB.
+  pthread_attr_setstacksize(&attributes, 4 * 1024 * 1024);
+  pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+  pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
+  pthread_t thread;
+  const int error = pthread_create(&thread, &attributes, encode_thread_main, nullptr);
+  pthread_attr_destroy(&attributes);
+  if (error != 0) {
+    Log.warn("Encode thread not started ({}); encoding on the main thread", error);
+    return false;
+  }
+  state.started = true;
+  Log.info("Encoding and presenting on their own thread");
+  return true;
+}
+
+// Waits for the encode thread. False when `timeout` (if not negative) ran out first.
+bool wait_encode_idle(std::chrono::microseconds timeout, bool service) {
+  auto& state = encode_thread();
+  if (state.idle.load(std::memory_order_acquire)) {
+    return true;
+  }
+  const auto start = PresentClock::now();
+  for (;;) {
+    {
+      std::unique_lock lock(state.mutex);
+      if (state.cv.wait_for(lock, std::chrono::milliseconds(1),
+                            [&] { return state.idle.load(std::memory_order_acquire); })) {
+        break;
+      }
+    }
+    // Keeps the guest's retraces, alarms and audio on time however long this waits.
+    if (service) {
+      if (const auto callback = g_frameWorkerWaitCallback.load(std::memory_order_acquire)) {
+        callback();
+      }
+    }
+    if (timeout.count() >= 0 && PresentClock::now() - start >= timeout) {
+      return state.idle.load(std::memory_order_acquire);
+    }
+  }
+  g_statJoinNanos.fetch_add(nanos_since(start), std::memory_order_relaxed);
+  return true;
+}
+
+// The DONE join. On the main thread it also starts the ImGui frame the last begin put off; a join from
+// the GX thread (a staging split) leaves that to the main thread, as ImGui's SDL backend needs it.
+bool join_encode_thread(std::chrono::microseconds timeout = std::chrono::microseconds(-1)) {
+  auto& state = encode_thread();
+  const bool main = !state.started || pthread_equal(state.owner, pthread_self()) != 0;
+  if (!wait_encode_idle(timeout, main)) {
+    return false;
+  }
+  if (main && state.imguiOwed.exchange(false, std::memory_order_acq_rel)) {
+    std::lock_guard gpuLock(g_rendererGpuMutex);
+    imgui::new_frame(window::get_window_size());
+  }
+  return true;
+}
+} // namespace
+
+#endif
+
 // Synchronous frame submission: seal, encode and present inline on the calling thread. Used when
 // the frame worker is disabled (RenderDoc captures) and on the boot path.
 void end_frame_impl(bool pumpEvents, bool drainFifo) {
@@ -2013,6 +2177,27 @@ void end_frame_impl(bool pumpEvents, bool drainFifo) {
   if (pumpEvents) {
     window::pump_events();
   }
+#if defined(SDL_PLATFORM_TVOS)
+  if (encode_thread_requested() && start_encode_thread()) {
+    auto& state = encode_thread();
+    join_encode_thread();
+    if (drainFifo) gx::fifo::drain();
+    const auto sealStart = PresentClock::now();
+    {
+      std::lock_guard gpuLock(g_rendererGpuMutex);
+      state.ctx = {};
+      seal_frame_locked(state.sealedFrame, state.ctx);
+    }
+    g_statSealNanos.fetch_add(nanos_since(sealStart), std::memory_order_relaxed);
+    {
+      std::lock_guard lock(state.mutex);
+      state.idle.store(false, std::memory_order_release);
+      state.jobPending = true;
+    }
+    state.cv.notify_all();
+    return;
+  }
+#endif
   gfx::SealedFrame sealedFrame;
   SealedFrameContext ctx;
   std::vector<PresentationJob> presentationJobs;
@@ -2035,6 +2220,17 @@ bool begin_frame() noexcept {
   // The asynchronous fast path below can return a logically prepared frame
   // without entering begin_frame_impl(), so loss must be checked before it.
   webgpu::fail_if_device_lost();
+#endif
+#if defined(SDL_PLATFORM_TVOS) && defined(AURORA_ENABLE_GX)
+  if (encode_thread().started) {
+    // ImGui's next frame would destroy draw lists still being replayed: it starts at the next join.
+    bool imguiOwed = false;
+    const bool prepared = begin_frame_impl(true, ImGuiFramePolicy::Deferred, &imguiOwed);
+    if (imguiOwed) {
+      encode_thread().imguiOwed.store(true, std::memory_order_release);
+    }
+    return prepared;
+  }
 #endif
   if (!frame_worker_requested()) {
     return begin_frame_impl(true);
@@ -2124,7 +2320,15 @@ void end_frame() {
 }
 } // namespace
 
-void wait_for_frame_worker() noexcept { wait_for_frame_worker_private(FrameWorkerPhase::Done); }
+#if defined(SDL_PLATFORM_TVOS) && defined(AURORA_ENABLE_GX)
+void wait_for_encode_thread() noexcept { wait_encode_idle(std::chrono::microseconds(-1), false); }
+#endif
+void wait_for_frame_worker() noexcept {
+#if defined(SDL_PLATFORM_TVOS) && defined(AURORA_ENABLE_GX)
+  join_encode_thread();
+#endif
+  wait_for_frame_worker_private(FrameWorkerPhase::Done);
+}
 std::chrono::nanoseconds wait_for_frame_worker_sealed() noexcept {
   if (g_frameWorker.sealed.load(std::memory_order_acquire)) {
     return std::chrono::nanoseconds::zero();
@@ -2134,6 +2338,11 @@ std::chrono::nanoseconds wait_for_frame_worker_sealed() noexcept {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started);
 }
 bool wait_for_frame_worker_for(std::chrono::microseconds timeout) noexcept {
+#if defined(SDL_PLATFORM_TVOS) && defined(AURORA_ENABLE_GX)
+  if (!join_encode_thread(timeout)) {
+    return false;
+  }
+#endif
   return wait_for_frame_worker_private_for(FrameWorkerPhase::Done, timeout);
 }
 std::recursive_mutex& renderer_gpu_mutex() noexcept { return g_rendererGpuMutex; }
@@ -2157,6 +2366,16 @@ void aurora_set_frame_worker_wait_callback(AuroraFrameWorkerWaitCallback callbac
 void aurora_wait_for_frame_worker() { aurora::wait_for_frame_worker(); }
 bool aurora_wait_for_frame_worker_for(uint32_t timeoutMicros) {
   return aurora::wait_for_frame_worker_for(std::chrono::microseconds(timeoutMicros));
+}
+void aurora_take_encode_stats(AuroraEncodeStats* stats) {
+  *stats = {};
+#if defined(SDL_PLATFORM_TVOS) && defined(AURORA_ENABLE_GX)
+  stats->sealNanos = aurora::g_statSealNanos.exchange(0, std::memory_order_relaxed);
+  stats->encodeNanos = aurora::g_statEncodeNanos.exchange(0, std::memory_order_relaxed);
+  stats->presentNanos = aurora::g_statPresentNanos.exchange(0, std::memory_order_relaxed);
+  stats->joinNanos = aurora::g_statJoinNanos.exchange(0, std::memory_order_relaxed);
+  stats->gpuLagNanos = aurora::g_statGpuLagNanos.exchange(0, std::memory_order_relaxed);
+#endif
 }
 void aurora_set_present_schedule(uint64_t baseNanos, uint64_t intervalNanos) {
   aurora::g_presentScheduleBaseNanos.store(baseNanos, std::memory_order_release);

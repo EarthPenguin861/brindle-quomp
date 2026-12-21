@@ -133,6 +133,8 @@ extern char g_gameName[4];
 // wait_for_frame_worker() joins the DONE phase (ImGui, surface, sealing another frame need this).
 // wait_for_frame_worker_sealed() joins only SEALED, which is what the FIFO drain uses.
 void wait_for_frame_worker() noexcept;
+// tvOS: waits until the encode thread is idle, touching neither ImGui nor the guest. Elsewhere absent.
+void wait_for_encode_thread() noexcept;
 std::chrono::nanoseconds wait_for_frame_worker_sealed() noexcept;
 bool wait_for_frame_worker_for(std::chrono::microseconds timeout) noexcept;
 std::recursive_mutex& renderer_gpu_mutex() noexcept;

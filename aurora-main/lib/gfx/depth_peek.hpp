@@ -23,6 +23,9 @@ FrameMapping capture_frame_mapping() noexcept;
 
 void encode_frame_snapshot(const wgpu::CommandEncoder& cmd, const wgpu::TextureView& depthView,
                            wgpu::Extent3D sourceSize, uint32_t msaaSamples, const FrameMapping& mapping) noexcept;
+// Whether encode_frame_snapshot would copy the depth buffer now. When not, and nothing else reads the
+// frame's depth afterwards, its last pass need not store it.
+bool frame_snapshot_due() noexcept;
 void after_submit() noexcept;
 
 namespace testing {

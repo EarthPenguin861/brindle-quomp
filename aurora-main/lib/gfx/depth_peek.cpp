@@ -355,6 +355,11 @@ FrameMapping capture_frame_mapping() noexcept {
   return {vi::configured_fb_size(), gx::g_gxState.viewportPolicy};
 }
 
+bool frame_snapshot_due() noexcept {
+  std::lock_guard lock{g_mutex};
+  return g_snapshotRequested && Clock::now() >= g_nextSnapshotTime;
+}
+
 void encode_frame_snapshot(const wgpu::CommandEncoder& cmd, const wgpu::TextureView& depthView,
                            wgpu::Extent3D sourceSize, uint32_t msaaSamples, const FrameMapping& mapping) noexcept {
   ZoneScoped;

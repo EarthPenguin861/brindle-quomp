@@ -245,6 +245,9 @@ bool SDLCALL lifecycle_event_watch(void*, SDL_Event* event) {
   // saved for the next launch when it leaves the screen (Dawn's device is internally locked).
   case SDL_EVENT_WILL_ENTER_BACKGROUND:
   case SDL_EVENT_TERMINATING:
+#if defined(SDL_PLATFORM_TVOS) && defined(AURORA_ENABLE_GX)
+    aurora::wait_for_encode_thread();  // no GPU work may be submitted from the background
+#endif
     webgpu::serialize_pipeline_caches();
     break;
 #endif
@@ -705,6 +708,12 @@ bool native_window_size_matches(uint32_t width, uint32_t height) noexcept {
   if (query_native_client_size(nativeWidth, nativeHeight)) {
     return nativeWidth == width && nativeHeight == height;
   }
+#if defined(SDL_PLATFORM_TVOS)
+  // The encode thread must not query UIKit. A size change sets g_nativeResizePending, checked beside this.
+  if (!SDL_IsMainThread()) {
+    return g_windowSize.native_fb_width == width && g_windowSize.native_fb_height == height;
+  }
+#endif
   const auto size = get_window_size();
   return size.native_fb_width == width && size.native_fb_height == height;
 }
@@ -941,6 +950,13 @@ bool get_present_aspect_ratio(float& aspect) noexcept {
       aspect = static_cast<float>(nativeWidth) / static_cast<float>(nativeHeight);
       return true;
     }
+#if defined(SDL_PLATFORM_TVOS)
+    // Not from UIKit on the encode thread; the main thread changes g_windowSize only while that is idle.
+    if (!SDL_IsMainThread() && g_windowSize.native_fb_width > 0 && g_windowSize.native_fb_height > 0) {
+      aspect = static_cast<float>(g_windowSize.native_fb_width) / static_cast<float>(g_windowSize.native_fb_height);
+      return true;
+    }
+#endif
     int width = 0;
     int height = 0;
     if (SDL_GetWindowSizeInPixels(g_window, &width, &height) && width > 0 && height > 0) {

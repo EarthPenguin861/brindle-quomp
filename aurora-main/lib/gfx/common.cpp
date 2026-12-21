@@ -1363,7 +1363,8 @@ static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vec
                              int32_t interpolatedFrame, DebugFrameData& debugFrame);
 
 static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame,
-                        bool finalize, DebugFrameData& debugFrame, const depth_peek::FrameMapping& depthMapping) {
+                        bool finalize, DebugFrameData& debugFrame, const depth_peek::FrameMapping& depthMapping,
+                        bool frameComplete) {
   ZoneScoped;
   // Palette conversions, MSAA resolves and EFB copies depend on sealed frame state, not on the
   // interpolation weight, so encode them on the native render and let replay slots sample them.
@@ -1399,10 +1400,14 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
                 },
         },
     };
+    // The last pass of a complete frame: the next frame clears the EFB, so its depth is written to
+    // memory only for a depth peek. On a tile-based GPU that store is a whole screen of bandwidth.
+    const bool finalPass = finalize && i == renderPasses.size() - 1;
+    const bool snapshotDepth = finalPass && (!frameComplete || depth_peek::frame_snapshot_due());
     const wgpu::RenderPassDepthStencilAttachment depthStencilAttachment{
         .view = passInfo.depthView,
         .depthLoadOp = passInfo.clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
-        .depthStoreOp = wgpu::StoreOp::Store,
+        .depthStoreOp = finalPass && !snapshotDepth ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store,
         .depthClearValue = passInfo.clearDepthValue,
     };
     const wgpu::RenderPassDescriptor renderPassDescriptor{
@@ -1416,7 +1421,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
     render_pass_impl(pass, renderPasses, i, interpolatedFrame, debugFrame);
     pass.End();
 
-    if (finalize && i == renderPasses.size() - 1) {
+    if (snapshotDepth) {
       depth_peek::encode_frame_snapshot(cmd, passInfo.copySourceDepthView, passInfo.targetSize, passInfo.msaaSamples, depthMapping);
     }
 
@@ -1548,11 +1553,11 @@ void seal_frame(SealedFrame& out) noexcept {
 }
 
 void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame, bool finalize) {
-  render_impl(frame.data().passes, cmd, interpolatedFrame, finalize, frame.data().debug, frame.data().depthMapping);
+  render_impl(frame.data().passes, cmd, interpolatedFrame, finalize, frame.data().debug, frame.data().depthMapping, true);
 }
 
 void render(wgpu::CommandEncoder& cmd, int32_t interpolatedFrame, bool finalize) {
-  render_impl(g_renderPasses, cmd, interpolatedFrame, finalize, g_debugFrame, depth_peek::capture_frame_mapping());
+  render_impl(g_renderPasses, cmd, interpolatedFrame, finalize, g_debugFrame, depth_peek::capture_frame_mapping(), false);
   if (finalize) {
     g_currentRenderPass = UINT32_MAX;
     expire_bind_group_cache();

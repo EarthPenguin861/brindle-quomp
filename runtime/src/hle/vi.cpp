@@ -1253,6 +1253,13 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
                     copies / n, creates / n, times.endFrameMs / n, times.paceMs / n, times.worstMs,
                     std::sqrt(std::max(0.0, times.sumSq / n - (window / n) * (window / n))), times.slow,
                     slowFrameMs);
+#if MKW_HOST_TVOS
+            AuroraEncodeStats encode{};
+            aurora_take_encode_stats(&encode);
+            RT_LOGF(RT_TAG_VI, "encode thread: seal %.2f ms, encode %.2f ms, present %.2f ms, game waited %.2f ms, "
+                    "GPU done %.2f ms after submit\n", encode.sealNanos / 1e6 / n, encode.encodeNanos / 1e6 / n,
+                    encode.presentNanos / 1e6 / n, encode.joinNanos / 1e6 / n, encode.gpuLagNanos / 1e6 / n);
+#endif
             if (FrameSkip::Enabled()) {
                 const FrameSkip::Stats fs = FrameSkip::TakeStats();
                 RT_LOGF(RT_TAG_VI,
