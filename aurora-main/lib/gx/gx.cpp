@@ -709,6 +709,23 @@ std::vector<PatchTarget> find_patch_targets(const void* dest) {
   return targets;
 }
 
+uint64_t patched_texture_token(const void* dest) noexcept {
+  uint64_t token = 0;
+  const auto* d = static_cast<const uint8_t*>(dest);
+  for (const auto& [key, entry] : s_staticTextureSourceCache) {
+    if (!entry.handle || key.data == nullptr || key.mips > 1) {
+      continue;
+    }
+    const auto* base = static_cast<const uint8_t*>(key.data);
+    if (d >= base && d < base + GXGetTexBufferSize(static_cast<u16>(key.width), static_cast<u16>(key.height),
+                                                   static_cast<GXTexFmt>(key.format), GX_FALSE, 0)) {
+      // A sum, as the cache has no order; serials are never reused.
+      token += (entry.handle->serial + 1) * 0x9E3779B97F4A7C15ull;
+    }
+  }
+  return token;
+}
+
 namespace {
 
 // NSMBW: AuroraSetTextureOverride. A slot names a guest texture by its size, format and the digest of its

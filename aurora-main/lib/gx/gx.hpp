@@ -476,6 +476,8 @@ struct PatchTarget {
   u32 x = 0, y = 0;
 };
 std::vector<PatchTarget> find_patch_targets(const void* dest);
+// The same textures as one number, 0 for none: while it stays the same, an earlier patch is still there.
+uint64_t patched_texture_token(const void* dest) noexcept;
 // NSMBW: AuroraSetTextureOverride (GXAurora.h). Any thread; the decode thread applies it.
 void set_texture_override(u32 slot, const void* source, u32 sourceSize, u32 width, u32 height, u32 format,
                           const void* rgba, u32 rgbaWidth, u32 rgbaHeight);

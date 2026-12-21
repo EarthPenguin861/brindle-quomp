@@ -583,6 +583,14 @@ void GXCopyDisp(void* dest, GXBool clear) {
 
 extern "C" void AuroraSetTexturePatches(bool enabled) { g_texturePatches.store(enabled, std::memory_order_relaxed); }
 
+extern "C" uint64_t AuroraPatchedTextureToken(const void* dest) {
+  if (!g_texturePatches.load(std::memory_order_relaxed) || patch_readback()) {
+    return 0;
+  }
+  aurora::gx::fifo::sync_if_threaded();  // reads decoded state directly
+  return aurora::gx::patched_texture_token(dest);
+}
+
 } // extern "C"
 
 namespace {

@@ -127,6 +127,9 @@ void AuroraSetViewportPolicy(AuroraViewportPolicy policy);
 void AuroraSetWidePerspectiveAspect(float aspect);
 // NSMBW: copies that patch part of a texture (animated tiles: spinning coins...) on or off.
 void AuroraSetTexturePatches(bool enabled);
+// Which GPU textures a copy to `dest` patches, as one number (0: none, or patches are off). While it is
+// unchanged, what was last copied there is still in them. Finishes queued GX commands first.
+uint64_t AuroraPatchedTextureToken(const void* dest);
 // NSMBW: host pixels drawn in place of one guest texture while set: any static texture `width` x
 // `height` in GX format `format` (no mipmaps) whose bytes are exactly `source` (sourceSize bytes,
 // compared by digest wherever the game keeps them) samples `rgba` (rgbaWidth x rgbaHeight RGBA8,
