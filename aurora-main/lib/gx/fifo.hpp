@@ -89,6 +89,8 @@ void drain();
 bool threaded();
 // Hands what is buffered to the worker once enough has built up (threaded), else drains.
 void flush_async();
+// Whether AuroraSetDrawDrop is on where the commands are being decoded.
+bool dropping_draws() noexcept;
 // Waits for the worker to finish everything queued (threaded only; a no-op otherwise).
 void sync_if_threaded();
 // NSMBW: with the GX thread (and 4+ hardware threads), GXCopyTex and the texture-copy setters are

@@ -1842,7 +1842,12 @@ void InitializeRuntimeSettings() noexcept {
     MusicAttenuation::SetEnabled(g_attenuateMusicWhenMediaPlays);
     RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
 #if defined(__APPLE__)
+#if MKW_HOST_TVOS
+    // The Apple TV HD's GPU has no MetalFX: the same setting turns on aurora's own sharper scaling.
+    aurora_set_sharp_upscaling(g_metalFxSpatialUpscaling);
+#else
     aurora_set_metalfx_spatial(g_metalFxSpatialUpscaling);
+#endif
 #endif
     LimitResolutionForFrameRate();
     ApplyFrameInterpolation();
@@ -1965,6 +1970,19 @@ void SetDepthBlur(bool enabled) noexcept {
     RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
     RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
 }
+
+#if MKW_HOST_TVOS
+constexpr uint32_t kShadowsOffBit = 0x100u;  // hle/gx/shadows.cpp
+
+static bool Shadows() noexcept { return (g_disabledPostProcessingPaths & kShadowsOffBit) == 0; }
+
+static void SetShadows(bool enabled) noexcept {
+    g_disabledPostProcessingPaths = enabled ? (g_disabledPostProcessingPaths & ~kShadowsOffBit)
+                                            : (g_disabledPostProcessingPaths | kShadowsOffBit);
+    RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
+    RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
+}
+#endif
 
 bool DepthBlur() noexcept {
     return (g_disabledPostProcessingPaths & kDepthBlurOffBit) == 0;
@@ -2564,7 +2582,7 @@ static void DrawTvSettings() {
     static SiriRemote::Buttons buttons;
     static bool moved = false;
     static int row = 0;
-    constexpr int rowCount = 8;
+    constexpr int rowCount = 10;
     SiriRemote::Sample r{};
     SiriRemote::Poll(r);
     const auto now = SDL_GetTicks();
@@ -2658,12 +2676,18 @@ static void DrawTvSettings() {
             SetResolutionScale(g_resolutionScale == 1.0f ? 0.75f :
                                g_resolutionScale == 0.75f ? 0.5f : 1.0f);
             break;
-        case 4: SetDepthBlur(!DepthBlur()); break;
-        case 5:
+        case 4:
+            g_metalFxSpatialUpscaling = !g_metalFxSpatialUpscaling;
+            aurora_set_sharp_upscaling(g_metalFxSpatialUpscaling);
+            RuntimeConfigFile::SetMetalFxSpatialUpscaling(g_metalFxSpatialUpscaling);
+            break;
+        case 5: SetDepthBlur(!DepthBlur()); break;
+        case 6: SetShadows(!Shadows()); break;
+        case 7:
             FrameSkip::SetMode(FrameSkip::Enabled() ? FrameSkip::Mode::Off : FrameSkip::Mode::Auto);
             break;
-        case 6: OpenPhonePairing(); return;
-        case 7: SetTopBarVisible(false); return;
+        case 8: OpenPhonePairing(); return;
+        case 9: SetTopBarVisible(false); return;
         }
     }
     const auto size = ImGui::GetIO().DisplaySize;
@@ -2683,7 +2707,8 @@ static void DrawTvSettings() {
     const char* labels[] = {g_audioMuted ? "Sound off" : "Sound on",
                             VSync() ? "VSync on" : "VSync off",
                             g_frameGraph ? "Frame graph on" : "Frame graph off",
-                            resolution, DepthBlur() ? "Depth blur on" : "Depth blur off",
+                            resolution, g_metalFxSpatialUpscaling ? "Upscaling on" : "Upscaling off",
+                            DepthBlur() ? "Depth blur on" : "Depth blur off", Shadows() ? "Shadows on" : "Shadows off",
                             FrameSkip::Enabled() ? "Frame skip auto" : "Frame skip off", phoneLabel, "Resume"};
     static_assert(sizeof(labels) / sizeof(labels[0]) == rowCount);
     for (int i = 0; i < rowCount; ++i) {

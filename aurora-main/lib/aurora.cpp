@@ -1025,6 +1025,10 @@ bool present_presentation_job(const PresentationJob& job) {
         if (job.directSource) {
           const auto& source = *job.directSource;
           const auto vp = presentation_viewport(surface.width, surface.height, source);
+          if (webgpu::g_sharpUpscaling.load(std::memory_order_relaxed) &&
+              static_cast<float>(source.size.height) < vp.height) {
+            pass.SetPipeline(webgpu::sharp_copy_pipeline());
+          }
           pass.SetBindGroup(0, source.bindGroup, 0, nullptr);
           pass.SetViewport(vp.left, vp.top, vp.width, vp.height, vp.znear, vp.zfar);
           pass.Draw(3);
@@ -2375,6 +2379,7 @@ void aurora_take_encode_stats(AuroraEncodeStats* stats) {
   stats->presentNanos = aurora::g_statPresentNanos.exchange(0, std::memory_order_relaxed);
   stats->joinNanos = aurora::g_statJoinNanos.exchange(0, std::memory_order_relaxed);
   stats->gpuLagNanos = aurora::g_statGpuLagNanos.exchange(0, std::memory_order_relaxed);
+  aurora::gfx::take_pass_stats(stats->passes);
 #endif
 }
 void aurora_set_present_schedule(uint64_t baseNanos, uint64_t intervalNanos) {
@@ -2518,6 +2523,7 @@ void aurora_set_background_input(bool value) {
 void aurora_set_display_mode(AuroraDisplayMode mode) { aurora::window::set_display_mode(mode); }
 void aurora_set_texture_replacements(bool enabled) { aurora::gfx::texture_replacement::request_enabled(enabled); }
 AuroraDisplayMode aurora_get_display_mode() { return aurora::window::get_display_mode(); }
+void aurora_set_sharp_upscaling(bool enabled) { aurora::webgpu::g_sharpUpscaling.store(enabled); }
 void aurora_set_metalfx_spatial(bool enabled) { aurora::g_metalfxRequested.store(enabled); }
 bool aurora_get_metalfx_spatial() { return aurora::g_metalfxRequested.load(); }
 bool aurora_is_metalfx_spatial_supported() { return aurora::g_metalfxSupported.load(); }

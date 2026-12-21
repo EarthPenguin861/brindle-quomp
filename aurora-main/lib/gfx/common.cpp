@@ -1,5 +1,8 @@
 #include "common.hpp"
 #include "staging_map.hpp"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "../gx/shader_info.hpp"
 
 #include "clear.hpp"
@@ -194,6 +197,8 @@ struct RenderPass {
     uint32_t x = 0, y = 0, width = 0, height = 0;
   };
   std::vector<Patch> patches;
+  std::vector<const TextureRef*> sampled;  // textures its draws read (note_sampled_texture)
+  bool joined = false;  // its draws run in an earlier pass (join_render_passes); only its resolve is left
 };
 static std::vector<RenderPass> g_renderPasses;
 static u32 g_currentRenderPass = UINT32_MAX;
@@ -1362,6 +1367,152 @@ static const char* render_pass_label(u32 index) noexcept {
 static void render_pass_impl(const wgpu::RenderPassEncoder& pass, const std::vector<RenderPass>& passes, u32 idx,
                              int32_t interpolatedFrame, DebugFrameData& debugFrame);
 
+void note_sampled_texture(const TextureRef* texture) noexcept {
+  if (texture == nullptr || !has_current_render_pass()) {
+    return;
+  }
+  auto& sampled = g_renderPasses[g_currentRenderPass].sampled;
+  const auto recent = sampled.size() > 8 ? sampled.end() - 8 : sampled.begin();
+  if (std::find(recent, sampled.end(), texture) == sampled.end()) {
+    sampled.push_back(texture);
+  }
+}
+
+static std::atomic<uint64_t> g_statPasses{0}, g_statJoined{0}, g_statJoinOverlap{0}, g_statJoinSampled{0},
+    g_statJoinOther{0};
+
+// BEGIN join_render_passes
+// Every EFB copy ends the render pass, and the next one loads the whole EFB again. NSMBW draws and copies
+// some twenty 32x32 light textures side by side each frame, then eight tile animations; on a tile-based
+// GPU each of those round trips costs more than the drawing (0.7 ms on an Apple A8). So before encoding, a
+// pass is joined to the one before it when nothing can tell: none of its draws reaches a rectangle still
+// to be copied, reads a texture still to be written, or needs a rectangle still to be cleared. The joined
+// draws run in the first pass, the copies follow it in order, and the clears that came with them (each the
+// first command of the pass after its copy) wait for the next pass that is not joined.
+static bool join_rects_touch(const ClipRect& a, const ClipRect& b) noexcept {
+  // Slots next to each other share a pixel column at fractional render scales.
+  const int32_t width = std::min(a.x + a.width, b.x + b.width) - std::max(a.x, b.x);
+  const int32_t height = std::min(a.y + a.height, b.y + b.height) - std::max(a.y, b.y);
+  return width > 1 && height > 1;
+}
+
+static bool join_is_clear(const Command& command) noexcept {
+  return command.type == CommandType::Draw && command.data.draw.type == ShaderType::Clear;
+}
+
+enum class JoinResult { Joined, Overlap, Sampled, Other };
+
+static JoinResult can_join_pass(const std::vector<RenderPass>& passes, size_t head, size_t index) noexcept {
+  const auto& first = passes[head];
+  const auto& pass = passes[index];
+  // The last pass is the picture itself: its load, store and depth snapshot stay as they are.
+  if (index + 1 == passes.size() || !pass.resolveTarget || pass.clearColor || pass.clearDepth ||
+      !pass.paletteConvs.empty() || pass.colorView.Get() != first.colorView.Get() ||
+      pass.depthView.Get() != first.depthView.Get() || pass.msaaSamples != 1 || first.msaaSamples != 1 ||
+      pass.targetSize.width != first.targetSize.width || pass.targetSize.height != first.targetSize.height) {
+    return JoinResult::Other;
+  }
+  // The clears held back go into the pass after the joined ones, which must not wipe the target first.
+  if (passes[index + 1].clearColor || passes[index + 1].clearDepth) {
+    return JoinResult::Other;
+  }
+  const auto touchesPending = [&](const ClipRect& rect) {
+    for (size_t i = head; i < index; ++i) {
+      if (join_rects_touch(rect, passes[i].resolveRect)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (touchesPending(pass.resolveRect)) {
+    return JoinResult::Overlap;
+  }
+  const ClipRect full{0, 0, static_cast<int32_t>(pass.targetSize.width), static_cast<int32_t>(pass.targetSize.height)};
+  ClipRect viewport = full, scissor = full;
+  for (size_t c = !pass.commands.empty() && join_is_clear(pass.commands[0]) ? 1 : 0; c < pass.commands.size(); ++c) {
+    const auto& command = pass.commands[c];
+    if (command.type == CommandType::SetViewport) {
+      // The pixels whose centres are inside it.
+      const auto& v = command.data.setViewport;
+      const auto left = static_cast<int32_t>(std::ceil(v.left - 0.5f)), top = static_cast<int32_t>(std::ceil(v.top - 0.5f));
+      viewport = {left, top, static_cast<int32_t>(std::ceil(v.left + v.width - 0.5f)) - left,
+                  static_cast<int32_t>(std::ceil(v.top + v.height - 0.5f)) - top};
+    } else if (command.type == CommandType::SetScissor) {
+      scissor = command.data.setScissor;
+    } else if (command.type == CommandType::Draw) {
+      if (join_is_clear(command)) {
+        if (touchesPending(command.data.draw.clear.useScissor ? command.data.draw.clear.scissor : full)) {
+          return JoinResult::Overlap;
+        }
+        continue;
+      }
+      const int32_t left = std::max(viewport.x, scissor.x), top = std::max(viewport.y, scissor.y);
+      const ClipRect drawn{left, top, std::min(viewport.x + viewport.width, scissor.x + scissor.width) - left,
+                           std::min(viewport.y + viewport.height, scissor.y + scissor.height) - top};
+      if (touchesPending(drawn)) {
+        return JoinResult::Overlap;
+      }
+    }
+  }
+  for (size_t i = head; i < index; ++i) {
+    const auto reads = [&](const TextureHandle& texture) {
+      return std::find(pass.sampled.begin(), pass.sampled.end(), texture.get()) != pass.sampled.end();
+    };
+    if (passes[i].resolveTarget == pass.resolveTarget || reads(passes[i].resolveTarget)) {
+      return JoinResult::Sampled;
+    }
+    for (const auto& patch : passes[i].patches) {
+      if (reads(patch.dst)) {
+        return JoinResult::Sampled;
+      }
+    }
+  }
+  return JoinResult::Joined;
+}
+
+static void join_render_passes(std::vector<RenderPass>& passes) {
+  constexpr size_t None = SIZE_MAX;
+  size_t head = None;
+  CommandList clears;
+  uint32_t joined = 0;
+  for (size_t i = 0; i < passes.size(); ++i) {
+    auto& pass = passes[i];
+    if (head != None) {
+      const auto result = can_join_pass(passes, head, i);
+      if (result == JoinResult::Joined) {
+        auto from = pass.commands.begin();
+        if (from != pass.commands.end() && join_is_clear(*from)) {
+          clears.push_back(*from++);
+        }
+        auto& first = passes[head];
+        first.commands.insert(first.commands.end(), from, pass.commands.end());
+        first.requireReadyPipelines |= pass.requireReadyPipelines;
+        pass.commands.clear();
+        pass.joined = true;
+        ++joined;
+        continue;
+      }
+      (result == JoinResult::Overlap ? g_statJoinOverlap : result == JoinResult::Sampled ? g_statJoinSampled
+                                                                                        : g_statJoinOther)
+          .fetch_add(1, std::memory_order_relaxed);
+      pass.commands.insert(pass.commands.begin(), clears.begin(), clears.end());
+      clears.clear();
+    }
+    head = pass.resolveTarget && i + 1 < passes.size() ? i : None;
+  }
+  g_statPasses.fetch_add(passes.size(), std::memory_order_relaxed);
+  g_statJoined.fetch_add(joined, std::memory_order_relaxed);
+}
+// END join_render_passes
+
+void take_pass_stats(uint64_t (&out)[5]) noexcept {
+  out[0] = g_statPasses.exchange(0, std::memory_order_relaxed);
+  out[1] = g_statJoined.exchange(0, std::memory_order_relaxed);
+  out[2] = g_statJoinOverlap.exchange(0, std::memory_order_relaxed);
+  out[3] = g_statJoinSampled.exchange(0, std::memory_order_relaxed);
+  out[4] = g_statJoinOther.exchange(0, std::memory_order_relaxed);
+}
+
 static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame,
                         bool finalize, DebugFrameData& debugFrame, const depth_peek::FrameMapping& depthMapping,
                         bool frameComplete) {
@@ -1417,9 +1568,11 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
         .depthStencilAttachment = &depthStencilAttachment,
     };
 
-    auto pass = cmd.BeginRenderPass(&renderPassDescriptor);
-    render_pass_impl(pass, renderPasses, i, interpolatedFrame, debugFrame);
-    pass.End();
+    if (!passInfo.joined) {
+      auto pass = cmd.BeginRenderPass(&renderPassDescriptor);
+      render_pass_impl(pass, renderPasses, i, interpolatedFrame, debugFrame);
+      pass.End();
+    }
 
     if (snapshotDepth) {
       depth_peek::encode_frame_snapshot(cmd, passInfo.copySourceDepthView, passInfo.targetSize, passInfo.msaaSamples, depthMapping);
@@ -1553,6 +1706,16 @@ void seal_frame(SealedFrame& out) noexcept {
 }
 
 void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame, bool finalize) {
+#if defined(__APPLE__) && TARGET_OS_TV
+  // NSMBW_JOIN_PASSES=0 encodes every pass as recorded. Not with interpolated slots, which replay them.
+  static const bool join = [] {
+    const char* value = std::getenv("NSMBW_JOIN_PASSES");
+    return value == nullptr || value[0] != '0';
+  }();
+  if (join && finalize && interpolatedFrame < 0 && gx::interpolated_frame_count() == 0) {
+    join_render_passes(frame.data().passes);
+  }
+#endif
   render_impl(frame.data().passes, cmd, interpolatedFrame, finalize, frame.data().debug, frame.data().depthMapping, true);
 }
 

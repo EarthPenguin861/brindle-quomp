@@ -589,6 +589,11 @@ namespace {
 // NSMBW: the copy itself, on decoded state: on the calling thread after a sync, or on the GX thread
 // for a queued copy (`queued`), in FIFO order either way.
 void copy_tex_decoded(void* dest, GXBool clear, bool queued) {
+  // Its draws were skipped (AuroraSetDrawDrop) and so are the ones that would read it. One that also
+  // clears is still made, as what comes next may rely on that.
+  if (!clear && aurora::gx::fifo::dropping_draws()) {
+    return;
+  }
   g_statCopies.fetch_add(1, std::memory_order_relaxed);
   if (aurora::gx::fifo::g_commandDigestOn) UNLIKELY {
     const int64_t copy[] = {static_cast<int64_t>(reinterpret_cast<uintptr_t>(dest)), clear, g_gxState.texCopySrc.x,

@@ -61,6 +61,8 @@ TextureWithSampler g_depthBuffer;
 
 // EFB -> XFB copy pipeline
 static wgpu::BindGroupLayout g_CopyBindGroupLayout;
+static wgpu::RenderPipeline g_SharpCopyPipeline;
+std::atomic_bool g_sharpUpscaling{false};
 wgpu::RenderPipeline g_CopyPipeline;
 wgpu::BindGroup g_CopyBindGroup;
 static bool g_presentSourceOverrideActive = false;
@@ -644,6 +646,101 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   g_CopyPipeline = g_device.CreateRenderPipeline(&pipelineDescriptor);
 }
 
+// Sharper than the sampler's bilinear filter when the picture is stretched to the screen: Catmull-Rom in
+// five bilinear reads, then a little of what the neighbourhood smooths away added back, held within the
+// neighbours' range so that edges get no halo. Made at first use, with the plain copy's bind group.
+const wgpu::RenderPipeline& sharp_copy_pipeline() {
+  if (g_SharpCopyPipeline) {
+    return g_SharpCopyPipeline;
+  }
+  wgpu::ShaderSourceWGSL sourceDescriptor{};
+  sourceDescriptor.code = R"""(
+@group(0) @binding(0)
+var efb_sampler: sampler;
+@group(0) @binding(1)
+var efb_texture: texture_2d<f32>;
+
+struct VertexOutput {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    var out: VertexOutput;
+    out.pos = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+fn texel(uv: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(efb_texture, efb_sampler, uv, 0.0).rgb;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(efb_texture, 0));
+    let position = in.uv * size;
+    let center = floor(position - 0.5) + 0.5;
+    let f = position - center;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let near = (center + w2 / w12) / size;
+    let before = (center - 1.0) / size;
+    let after = (center + 2.0) / size;
+    let middle = texel(near);
+    let left = texel(vec2<f32>(before.x, near.y));
+    let right = texel(vec2<f32>(after.x, near.y));
+    let up = texel(vec2<f32>(near.x, before.y));
+    let down = texel(vec2<f32>(near.x, after.y));
+    let wm = w12.x * w12.y;
+    let wl = w0.x * w12.y;
+    let wr = w3.x * w12.y;
+    let wu = w12.x * w0.y;
+    let wd = w12.x * w3.y;
+    let cubic = (middle * wm + left * wl + right * wr + up * wu + down * wd) / (wm + wl + wr + wu + wd);
+    let sharp = cubic + (middle - (left + right + up + down) * 0.25) * 0.2;
+    let low = min(middle, min(min(left, right), min(up, down)));
+    let high = max(middle, max(max(left, right), max(up, down)));
+    return vec4<f32>(clamp(sharp, low, high), 1.0);
+}
+)""";
+  const wgpu::ShaderModuleDescriptor moduleDescriptor{
+      .nextInChain = &sourceDescriptor,
+      .label = "Sharp upscaling module",
+  };
+  const auto module = g_device.CreateShaderModule(&moduleDescriptor);
+  const std::array colorTargets{wgpu::ColorTargetState{
+      .format = g_graphicsConfig.surfaceConfiguration.format,
+      .writeMask = wgpu::ColorWriteMask::All,
+  }};
+  const wgpu::FragmentState fragmentState{
+      .module = module,
+      .entryPoint = "fs_main",
+      .targetCount = colorTargets.size(),
+      .targets = colorTargets.data(),
+  };
+  const wgpu::PipelineLayoutDescriptor layoutDescriptor{
+      .bindGroupLayoutCount = 1,
+      .bindGroupLayouts = &g_CopyBindGroupLayout,
+  };
+  const auto pipelineLayout = g_device.CreatePipelineLayout(&layoutDescriptor);
+  const wgpu::RenderPipelineDescriptor pipelineDescriptor{
+      .label = "Sharp upscaling",
+      .layout = pipelineLayout,
+      .vertex = wgpu::VertexState{.module = module, .entryPoint = "vs_main"},
+      .primitive = wgpu::PrimitiveState{.topology = wgpu::PrimitiveTopology::TriangleList},
+      .multisample = wgpu::MultisampleState{.count = 1, .mask = UINT32_MAX},
+      .fragment = &fragmentState,
+  };
+  g_SharpCopyPipeline = g_device.CreateRenderPipeline(&pipelineDescriptor);
+  return g_SharpCopyPipeline;
+}
+
 wgpu::BindGroup create_copy_bind_group(wgpu::TextureView sourceView, wgpu::Sampler sampler) {
   const std::array bindGroupEntries{
       wgpu::BindGroupEntry{
@@ -1218,6 +1315,7 @@ void shutdown() {
   g_initialized.store(false, std::memory_order_release);
   g_CopyBindGroupLayout = {};
   g_CopyPipeline = {};
+  g_SharpCopyPipeline = {};
   g_CopyBindGroup = {};
   g_frameBuffer = {};
   g_frameBufferResolved = {};

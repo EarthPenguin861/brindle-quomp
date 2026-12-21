@@ -175,6 +175,9 @@ typedef struct AuroraEncodeStats {
   uint64_t presentNanos;
   uint64_t joinNanos;
   uint64_t gpuLagNanos;
+  // Render passes: recorded, joined to the one before, and kept apart by a draw over a pending copy, by a
+  // draw reading one, and for other reasons.
+  uint64_t passes[5];
 } AuroraEncodeStats;
 void aurora_take_encode_stats(AuroraEncodeStats* stats);
 // Absolute schedule for the next sealed frame, on steady_clock: baseNanos anchors the group and
@@ -206,6 +209,8 @@ typedef enum {
 
 // Changes are consumed at the next sealed frame boundary. MetalFX only applies
 // when both source dimensions are smaller than the aspect-fitted output.
+// tvOS: a sharper filter than bilinear where the finished picture is stretched to the screen.
+void aurora_set_sharp_upscaling(bool enabled);
 void aurora_set_metalfx_spatial(bool enabled);
 bool aurora_get_metalfx_spatial();
 bool aurora_is_metalfx_spatial_supported();

@@ -518,6 +518,7 @@ uint32_t g_digestTexObjId = 0;
 std::atomic<uint64_t> g_statProcessTotalNanos{0};  // never reset: slow-frame breakdowns take deltas
 // NSMBW: GX_LOAD_AURORA_DRAW_DROP (AuroraSetDrawDrop). Only the decoding side reads it, in stream order.
 static bool s_dropDraws = false;
+bool dropping_draws() noexcept { return s_dropDraws; }
 thread_local int t_statDepth = 0;  // only the outermost of nested process()/raw draws counts
 // Timed on Windows always (the slow-frame log splits a frame into GX and the rest), elsewhere only
 // while the runtime logs frame times (NSMBW_LOG_FPS): two clock reads per outermost call add up on a
@@ -2515,6 +2516,13 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
   const auto& info = pipelineState.shaderInfo;
 
   resolve_sampled_textures(info);
+#if defined(__APPLE__)  // for join_render_passes, tvOS only
+  for (u32 i = 0; i < MaxTextures; ++i) {
+    if (info.sampledTextures.test(i)) {
+      gfx::note_sampled_texture(g_gxState.textures[i].ref.get());
+    }
+  }
+#endif
 
   const auto bindGroups = build_bind_groups(info);
 

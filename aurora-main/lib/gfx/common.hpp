@@ -323,6 +323,11 @@ void render(wgpu::CommandEncoder& cmd, int32_t interpolatedFrame = -1, bool fina
 // into, so it may only run with the producer excluded, inside the seal prologue.
 void expire_bind_group_cache() noexcept;
 void after_submit() noexcept;
+// The current pass's draws read this texture: what join_render_passes may not move a copy past.
+void note_sampled_texture(const TextureRef* texture) noexcept;
+// Since the last call: passes recorded, passes joined, and passes not joined as a draw reached a pending
+// copy, as one read it, and for other reasons.
+void take_pass_stats(uint64_t (&out)[5]) noexcept;
 void map_staging_buffer();
 // `persistentCopy` marks resolves whose destination outlives the frame with no re-issue path, so
 // the pass waits for its pipelines instead of dropping draws that would be baked in permanently.

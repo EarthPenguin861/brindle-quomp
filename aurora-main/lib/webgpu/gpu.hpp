@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <aurora/aurora.h>
 #include <aurora/math.hpp>
 
@@ -55,6 +56,8 @@ extern TextureWithSampler g_frameBuffer;
 extern TextureWithSampler g_frameBufferResolved;
 extern TextureWithSampler g_depthBuffer;
 extern wgpu::RenderPipeline g_CopyPipeline;
+extern std::atomic_bool g_sharpUpscaling;  // aurora_set_sharp_upscaling
+const wgpu::RenderPipeline& sharp_copy_pipeline();
 extern wgpu::BindGroup g_CopyBindGroup;
 extern wgpu::Instance g_instance;
 extern bool g_bcTexturesSupported;
