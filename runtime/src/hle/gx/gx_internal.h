@@ -62,6 +62,22 @@ constexpr uint32_t kDlWrapFlagOffset = 0x20;
 constexpr uint32_t kMaxTluts = 20;
 constexpr uint32_t kGxDrawDoneFlagAddr = 0x8042A8E0;  // DrawDone (NSMBW)
 
+// A 32x32 picture the game draws in one corner of the EFB and copies out again, drawn somewhere else
+// instead (efb_slots.cpp). Only the viewport, scissor and copy source of exactly the square at
+// (0, fromTop) move, on their way to aurora; everything the game can read back stays as it set it.
+struct EfbSlot {
+    bool active = false;
+    int fromTop = 0, left = 0, top = 0;
+    template <class T>
+    void Move(T& l, T& t, T w, T h) const {
+        if (active && l == T(0) && t == static_cast<T>(fromTop) && w == T(32) && h == T(32)) {
+            l = static_cast<T>(left);
+            t = static_cast<T>(top);
+        }
+    }
+};
+extern EfbSlot g_efbSlot;
+
 // --- External Declarations ---
 extern "C" void GXInitTexObjTlut(GXTexObj* obj, u32 tlut);
 extern "C" int32_t OS__DisableInterrupts_801a65ac();

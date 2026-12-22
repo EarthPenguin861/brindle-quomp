@@ -6,10 +6,12 @@
 //
 // A picture counts as in place only while the very textures it was copied into are still the ones holding
 // that part of the atlas (AuroraPatchedTextureToken); a course or area change makes new ones. Each tile is
-// also redrawn twice a second in any case. NSMBW_TILE_ANIM=0 always runs the game's code, as lockstep play
-// does.
+// also redrawn twice a second in any case. The coin tiles are redrawn every frame: their picture is the
+// coin the game has just drawn (dCaptureCoin_c), always the same address with something new in it.
+// NSMBW_TILE_ANIM=0 always runs the game's code, as lockstep play does.
 #include "abi_bridge.h"
 #include "det_clock.h"
+#include "efb_slots.h"
 #include "gx_internal.h"
 #include "memory.h"
 
@@ -53,11 +55,20 @@ Panel& PanelFor(uint32_t atlas, uint32_t tile) {
     *oldest = Panel{.atlas = atlas, .tile = tile};
     return *oldest;
 }
+
+// dBgTexMng_c::PanelAnimeObj_c::updateTexture (0x80087A40) gives these the captured coins.
+bool IsCoinTile(uint32_t tile) { return tile == 30 || tile == 62 || tile == 47; }
+
+void DrawPanel(CpuContext* ctx) {
+    EfbSlots::BeginTile();
+    func_8010AD00(ctx);
+    EfbSlots::End();
+}
 }  // namespace
 
 extern "C" void TileAnimePanel_8010ad00(CpuContext* ctx) {
-    if (!Enabled()) {
-        func_8010AD00(ctx);
+    if (!Enabled() || IsCoinTile(ctx->gpr[4])) {
+        DrawPanel(ctx);
         return;
     }
     const uint32_t atlas = ctx->gpr[3], tile = ctx->gpr[4], strip = ctx->gpr[5], picture = ctx->gpr[6];
@@ -72,7 +83,7 @@ extern "C" void TileAnimePanel_8010ad00(CpuContext* ctx) {
     if (same && known && AuroraPatchedTextureToken(GuestToHostPtr(destination)) == panel.token) {
         return;
     }
-    func_8010AD00(ctx);
+    DrawPanel(ctx);
     panel.strip = strip;
     panel.picture = picture;
     panel.drawn = frame;

@@ -128,6 +128,7 @@ PPC_NATIVE_OVERRIDE_VOID(801c59a0, GX__SetDispCopyDst_8016f4b8, (uint32_t w, uin
 // ============================================================================
 
 extern "C" void GX__SetTexCopySrc_8016f478(uint32_t l, uint32_t t, uint32_t w, uint32_t h) {
+    g_efbSlot.Move(l, t, w, h);
     GXSetTexCopySrc((u16)l, (u16)t, (u16)w, (u16)h);
     g_texCopyState.srcLeft=(u16)l; g_texCopyState.srcTop=(u16)t;
     g_texCopyState.srcWidth=(u16)w; g_texCopyState.srcHeight=(u16)h;
