@@ -36,6 +36,8 @@ static Module Log("aurora::gx::fifo");
 namespace detail {
 uint8_t* sBufferData = nullptr;
 uint32_t sBufferSize = 0;
+uint32_t sRawDrawHeader = 0;
+uint32_t sRawDrawEnd = 0;
 uint32_t sBufferCapacity = 0;
 bool sInDisplayList = false;
 uint8_t* sDlBuffer = nullptr;
@@ -49,6 +51,7 @@ void init() {
   free(detail::sBufferData);
   detail::sBufferData = static_cast<uint8_t*>(malloc(initialCapacity));
   detail::sBufferSize = 0;
+  detail::sRawDrawEnd = 0;
   detail::sBufferCapacity = initialCapacity;
   detail::sInDisplayList = false;
   detail::sDlBuffer = nullptr;
@@ -196,6 +199,7 @@ void hand_off() {
   }
   job.assign(detail::sBufferData, detail::sBufferData + detail::sBufferSize);
   detail::sBufferSize = 0;
+  detail::sRawDrawEnd = 0;
   {
     std::lock_guard lock(t.mutex);
     t.jobs.push_back(std::move(job));
@@ -289,6 +293,7 @@ void sync_if_threaded() {
       if (detail::sBufferSize != 0) {
         process_buffer(detail::sBufferData, detail::sBufferSize);
         detail::sBufferSize = 0;
+        detail::sRawDrawEnd = 0;
       }
       return;
     }
@@ -310,12 +315,14 @@ void drain() {
   }
   process_buffer(detail::sBufferData, detail::sBufferSize);
   detail::sBufferSize = 0;
+  detail::sRawDrawEnd = 0;
 }
 
 const uint8_t* get_buffer_data() { return detail::sBufferData; }
 uint32_t get_buffer_size() { return detail::sBufferSize; }
 void clear_buffer() {
   detail::sBufferSize = 0;
+  detail::sRawDrawEnd = 0;
 }
 
 } // namespace aurora::gx::fifo

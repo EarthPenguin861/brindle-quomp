@@ -2304,6 +2304,41 @@ static bool try_merge_into(DrawData* lastDraw, GXPrimitive prim, u16 vtxCount, c
 static bool raw_draw_locked(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
                             uint32_t vertexBytes, std::unique_lock<std::recursive_mutex>* lock);
 
+// NSMBW draws tiles, water and the like as a GXBegin per quad, thousands a frame. When nothing at all was
+// written since the last queued raw draw, no state can have changed between the two, and they are one
+// longer list. NSMBW_QUAD_RUNS=0 queues each on its own.
+static bool join_queued_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
+                                 uint32_t vertexBytes) {
+  static const bool on = [] {
+    const char* value = std::getenv("NSMBW_QUAD_RUNS");
+    return value == nullptr || value[0] != '0';
+  }();
+  constexpr u32 MaxVertices = 4096;
+  const u32 corners = prim == GX_QUADS ? 4 : prim == GX_TRIANGLES ? 3 : 0;
+  if (!on || corners == 0 || detail::sRawDrawEnd == 0 || detail::sBufferSize != detail::sRawDrawEnd ||
+      detail::sInDisplayList) {
+    return false;
+  }
+  u8* header = detail::sBufferData + detail::sRawDrawHeader;  // primitive, format, u16 count, u32 bytes
+  const u32 count = read_u16(header + 2, true);
+  if (header[0] != static_cast<u8>(prim) || header[1] != static_cast<u8>(fmt) || count % corners != 0 ||
+      vtxCount % corners != 0 || count + vtxCount > MaxVertices) {
+    return false;
+  }
+  const u32 bytes = read_u32(header + 4, true);
+  if (bytes / count != vertexBytes / vtxCount) {
+    return false;
+  }
+  write_data(vertices, vertexBytes);  // may move the buffer
+  header = detail::sBufferData + detail::sRawDrawHeader;
+  const u16 newCount = bswap(static_cast<u16>(count + vtxCount));
+  const u32 newBytes = bswap(bytes + vertexBytes);
+  std::memcpy(header + 2, &newCount, sizeof(newCount));
+  std::memcpy(header + 4, &newBytes, sizeof(newBytes));
+  detail::sRawDrawEnd = detail::sBufferSize;
+  return true;
+}
+
 bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint16_t vtxCount,
                      uint32_t vertexBytes) {
   ZoneScoped;
@@ -2324,12 +2359,21 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
 
   // NSMBW: with the GX thread, the draw is queued behind everything before it, vertices and all.
   if (threaded()) {
+    if (join_queued_raw_draw(prim, fmt, vertices, vtxCount, vertexBytes)) {
+      flush_async();
+      return true;
+    }
     GX_WRITE_AURORA(GX_LOAD_AURORA_RAW_DRAW);
+    const u32 header = detail::sBufferSize;
     GX_WRITE_U8(static_cast<u8>(prim));
     GX_WRITE_U8(static_cast<u8>(fmt));
     GX_WRITE_U16(vtxCount);
     GX_WRITE_U32(vertexBytes);
     write_data(vertices, vertexBytes);
+    if (!detail::sInDisplayList) {
+      detail::sRawDrawHeader = header;
+      detail::sRawDrawEnd = detail::sBufferSize;
+    }
     flush_async();
     return true;
   }

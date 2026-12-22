@@ -553,6 +553,12 @@ void GXEnableTexOffsets(GXTexCoordID coord, GXBool line_enable, GXBool point_ena
 
 // NSMBW: the vertex descriptor and one format's attribute table as aurora holds them, so the runtime
 // can tell that republishing its own copy would change nothing.
+// Whether the vertex descriptor and this format are exactly as last sent, with nothing waiting to be.
+extern "C" bool AuroraVtxFormatSent(uint32_t fmt) {
+  return fmt < 8 && (__gx->dirtyState & (8 | 0x10)) == 0 && vcd_shadow_matches() &&
+         vat_shadow_matches(static_cast<GXVtxFmt>(fmt));
+}
+
 extern "C" void AuroraGetVtxFormatRegs(uint32_t fmt, uint32_t out[6]) {
   out[0] = __gx->vcdLo;
   out[1] = __gx->vcdHi;

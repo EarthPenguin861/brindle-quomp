@@ -400,6 +400,12 @@ void HleFifoWrite(u32 val, uint32_t sizeBytes);
 // Called by GXBegin (outside display-list recording): true when the vertex format is all
 // GX_DIRECT and the vertices will be gathered and drawn raw.
 bool HleTryBeginRaw(GXPrimitive prim, GXVtxFmt fmt, uint16_t verts);
+// Runs of single quads are set up and sent once (NSMBW_QUAD_RUNS=0: quad by quad, as before).
+bool HleQuadRuns();
+extern "C" void GX__Begin_8016f0f0(uint32_t t, uint32_t vf, uint32_t nv);
+extern "C" bool AuroraVtxFormatSent(uint32_t fmt);
+// A whole primitive in the current vertex descriptor, its vertices packed as the guest would write them.
+void HleDrawVertices(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint32_t bytes, uint16_t verts);
 // GXEnd: drops a raw GXBegin whose vertices never all arrived.
 void HleEndRaw();
 void SubmitAttribute(GXAttr attr, float* comps, const VtxAttrFmt& fmt, const u32* rawComps = nullptr);

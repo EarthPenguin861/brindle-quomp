@@ -9,6 +9,10 @@ namespace aurora::gx::fifo {
 namespace detail {
 extern uint8_t* sBufferData;
 extern uint32_t sBufferSize;
+// The buffer's last raw draw (submit_raw_draw): where its header starts after the command, and where its
+// vertices end. The next one joins it if nothing was written since. sRawDrawEnd 0: there is none.
+extern uint32_t sRawDrawHeader;
+extern uint32_t sRawDrawEnd;
 extern uint32_t sBufferCapacity;
 extern bool sInDisplayList;
 extern uint8_t* sDlBuffer;

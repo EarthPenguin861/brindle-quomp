@@ -36,14 +36,40 @@ int HleGxState::GetExpectedCompCount(GXAttr attr, const VtxAttrFmt& fmt) {
     return static_cast<int>(AttrCompCount(attr, fmt, 1u));
 }
 
+bool HleQuadRuns() {
+    static const bool on = [] {
+        const char* value = std::getenv("NSMBW_QUAD_RUNS");
+        return value == nullptr || value[0] != '0';
+    }();
+    return on;
+}
+
 static void ApplyAuroraVtxStateForRawBegin(GXVtxFmt fmt) {
     // KNOWN DIVERGENCE: this is the only publish site with includeNbt=true, so it also
     // publishes GX_VA_NBT after GX_VA_NRM, which makes aurora's SETVAT fall-through clobber the
     // NRM VAT with the default. Raw-FIFO geometry renders correctly with it; do not "fix" without
     // an in-race A/B run.
+    // It also differs from GXBegin's own publish, so with both each quad changed the format twice. The
+    // game draws thousands of quads a frame in one format: publish only what is not in place already.
+    static bool valid = false;
+    static GXVtxFmt lastFmt = GX_VTXFMT0;
+    static uint32_t lastGeneration = 0;
+    static uint32_t lastRegs[6] = {};
+    if (HleQuadRuns() && valid && fmt == lastFmt && g_hleGxState.vtxStateGeneration == lastGeneration &&
+        AuroraVtxFormatSent(fmt)) {
+        uint32_t regs[6];
+        AuroraGetVtxFormatRegs(fmt, regs);
+        if (std::memcmp(regs, lastRegs, sizeof(regs)) == 0) {
+            return;
+        }
+    }
     PublishAuroraVtxState(fmt, AuroraVtxPublishOptions{/*includeNbt=*/true,
                                                        /*fmtLoopFirst=*/0,
                                                        /*fmtLoopLast=*/25});
+    valid = true;
+    lastFmt = fmt;
+    lastGeneration = g_hleGxState.vtxStateGeneration;
+    AuroraGetVtxFormatRegs(fmt, lastRegs);
 }
 
 // There is deliberately no indexed-aurora path here. Immediate-mode indexed
@@ -187,6 +213,15 @@ static uint32_t RawBeginAppend(const uint8_t* data, uint32_t size) {
         RawBeginFinish();
     }
     return take;
+}
+
+void HleDrawVertices(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, uint32_t bytes, uint16_t verts) {
+    GX__Begin_8016f0f0(prim, fmt, verts);
+    if (g_hleGxState.rawBegin && bytes == g_hleGxState.rawExpected - g_hleGxState.rawFilled) {
+        RawBeginAppend(vertices, bytes);
+    } else {
+        HleFifoWriteBurstChunked(vertices, bytes);
+    }
 }
 
 static void DecodeColorFromArray(uint32_t addr, GXCompType type, GXCompCnt cnt, GXColor& out) {
