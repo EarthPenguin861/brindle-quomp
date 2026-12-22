@@ -9,6 +9,10 @@
 
 #include <absl/container/flat_hash_map.h>
 #include <array>
+#include <cstdlib>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include "texture_convert.hpp"
 
@@ -18,6 +22,18 @@ namespace aurora::gfx::tex_copy_conv {
 static Module Log("aurora::gfx::tex_copy_conv");
 
 using webgpu::g_device;
+
+// How the source is sampled, prepended to ShaderPreamble. The sources have one mip level.
+static constexpr std::string_view FragmentSample = R"(
+fn gx_sample(uv: vec2f) -> vec4f {
+    return textureSample(src, src_samp, uv);
+}
+)"sv;
+static constexpr std::string_view ComputeSample = R"(
+fn gx_sample(uv: vec2f) -> vec4f {
+    return textureSampleLevel(src, src_samp, uv, 0.0);
+}
+)"sv;
 
 static constexpr std::string_view ShaderPreamble = R"(
 @group(0) @binding(0) var src_samp: sampler;
@@ -75,7 +91,7 @@ fn clamp_copy_uv(uv: vec2f) -> vec2f {
 }
 
 fn sample_copy(uv: vec2f) -> vec4f {
-    let current = textureSample(src, src_samp, clamp_copy_uv(uv));
+    let current = gx_sample(clamp_copy_uv(uv));
     if (uv_xf.copy_filter.w == 0.0) {
         return apply_opaque_alpha(current);
     }
@@ -83,9 +99,9 @@ fn sample_copy(uv: vec2f) -> vec4f {
     let tex_size = vec2f(textureDimensions(src));
     let pixel_size = vec2f(1.0, 1.0) / tex_size;
     let row_stride = max(uv_xf.flags.y, 1.0);
-    let prev = textureSample(src, src_samp,
+    let prev = gx_sample(
         clamp_copy_uv(uv - vec2f(0.0, pixel_size.y * row_stride)));
-    let next = textureSample(src, src_samp,
+    let next = gx_sample(
         clamp_copy_uv(uv + vec2f(0.0, pixel_size.y * row_stride)));
     let prev_rgb = floor(prev.rgb * 255.0 + vec3f(0.5));
     let current_rgb = floor(current.rgb * 255.0 + vec3f(0.5));
@@ -391,6 +407,132 @@ static wgpu::Sampler g_linearSampler;
 static absl::flat_hash_map<GXTexFmt, wgpu::RenderPipeline> g_pipelines;
 static absl::flat_hash_map<wgpu::TextureFormat, wgpu::RenderPipeline> g_blitPipelines;
 
+static wgpu::BindGroupLayout g_computeLayoutRGBA;
+static wgpu::BindGroupLayout g_computeLayoutBGRA;
+static absl::flat_hash_map<GXTexFmt, wgpu::ComputePipeline> g_computePipelines;
+static absl::flat_hash_map<wgpu::TextureFormat, wgpu::ComputePipeline> g_computeBlitPipelines;
+
+static bool batching_enabled() noexcept {
+#if defined(__APPLE__) && TARGET_OS_TV
+  static const bool enabled = [] {
+    const char* value = std::getenv("NSMBW_COPY_COMPUTE");
+    return value == nullptr || value[0] != '0';
+  }();
+  return enabled && !webgpu::compat_mode();
+#else
+  return false;
+#endif
+}
+
+// The same fragment shader body as a compute shader: the pixel centers' uv, written to a storage texture.
+static std::string compute_source(std::string_view fragShader, wgpu::TextureFormat format) {
+  static constexpr std::string_view Entry = "@fragment fn fs_main(in: VertexOutput) -> @location(0) vec4f {";
+  std::string body{fragShader};
+  const auto at = body.find(Entry);
+  if (at == std::string::npos) {
+    Log.fatal("Copy shader without the expected entry point");
+  }
+  body.replace(at, Entry.size(), "fn convert(in: VertexOutput) -> vec4f {");
+  std::string source{ComputeSample};
+  source += ShaderPreamble;
+  source += body;
+  source += format == wgpu::TextureFormat::BGRA8Unorm
+                ? "@group(0) @binding(3) var dst: texture_storage_2d<bgra8unorm, write>;"
+                : "@group(0) @binding(3) var dst: texture_storage_2d<rgba8unorm, write>;";
+  source += R"(
+@compute @workgroup_size(8, 8) fn cs_main(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(dst);
+    if (id.x >= size.x || id.y >= size.y) {
+        return;
+    }
+    var in: VertexOutput;
+    in.uv = (vec2f(id.xy) + vec2f(0.5)) / vec2f(size) * uv_xf.scale + uv_xf.offset;
+    textureStore(dst, vec2i(id.xy), convert(in));
+}
+)";
+  return source;
+}
+
+static wgpu::BindGroupLayout create_compute_layout(wgpu::TextureFormat format) {
+  const std::array entries{
+      wgpu::BindGroupLayoutEntry{
+          .binding = 0,
+          .visibility = wgpu::ShaderStage::Compute,
+          .sampler = wgpu::SamplerBindingLayout{.type = wgpu::SamplerBindingType::Filtering},
+      },
+      wgpu::BindGroupLayoutEntry{
+          .binding = 1,
+          .visibility = wgpu::ShaderStage::Compute,
+          .texture =
+              wgpu::TextureBindingLayout{
+                  .sampleType = wgpu::TextureSampleType::Float,
+                  .viewDimension = wgpu::TextureViewDimension::e2D,
+              },
+      },
+      wgpu::BindGroupLayoutEntry{
+          .binding = 2,
+          .visibility = wgpu::ShaderStage::Compute,
+          .buffer = wgpu::BufferBindingLayout{.type = wgpu::BufferBindingType::Uniform},
+      },
+      wgpu::BindGroupLayoutEntry{
+          .binding = 3,
+          .visibility = wgpu::ShaderStage::Compute,
+          .storageTexture =
+              wgpu::StorageTextureBindingLayout{
+                  .access = wgpu::StorageTextureAccess::WriteOnly,
+                  .format = format,
+                  .viewDimension = wgpu::TextureViewDimension::e2D,
+              },
+      },
+  };
+  const wgpu::BindGroupLayoutDescriptor descriptor{
+      .label = "TexCopyConv Compute Bind Group Layout",
+      .entryCount = entries.size(),
+      .entries = entries.data(),
+  };
+  return g_device.CreateBindGroupLayout(&descriptor);
+}
+
+static wgpu::ComputePipeline create_compute_pipeline(const ConvPipeline& conv, const wgpu::BindGroupLayout& layout) {
+  const auto source = compute_source(conv.fragShader, conv.outputFormat);
+  const wgpu::ShaderSourceWGSL wgslSource{wgpu::ShaderSourceWGSL::Init{.code = source.c_str()}};
+  const wgpu::ShaderModuleDescriptor moduleDescriptor{.nextInChain = &wgslSource, .label = conv.label};
+  const wgpu::PipelineLayoutDescriptor layoutDescriptor{
+      .bindGroupLayoutCount = 1,
+      .bindGroupLayouts = &layout,
+  };
+  const wgpu::ComputePipelineDescriptor descriptor{
+      .label = conv.label,
+      .layout = g_device.CreatePipelineLayout(&layoutDescriptor),
+      .compute =
+          wgpu::ComputeState{
+              .module = g_device.CreateShaderModule(&moduleDescriptor),
+              .entryPoint = "cs_main",
+          },
+  };
+  return g_device.CreateComputePipeline(&descriptor);
+}
+
+static void initialize_compute() {
+  if (!batching_enabled()) {
+    return;
+  }
+  g_computeLayoutRGBA = create_compute_layout(wgpu::TextureFormat::RGBA8Unorm);
+  g_computeBlitPipelines[wgpu::TextureFormat::RGBA8Unorm] = create_compute_pipeline(
+      {GX_TF_RGBA8, FragPassthrough, wgpu::TextureFormat::RGBA8Unorm, "TexCopyConv Compute Blit"}, g_computeLayoutRGBA);
+  if (g_device.HasFeature(wgpu::FeatureName::BGRA8UnormStorage)) {
+    g_computeLayoutBGRA = create_compute_layout(wgpu::TextureFormat::BGRA8Unorm);
+    g_computeBlitPipelines[wgpu::TextureFormat::BGRA8Unorm] = create_compute_pipeline(
+        {GX_TF_RGBA8, FragPassthrough, wgpu::TextureFormat::BGRA8Unorm, "TexCopyConv Compute Blit"},
+        g_computeLayoutBGRA);
+  }
+  for (const auto& conv : ConvPipelines) {
+    if (conv.outputFormat == wgpu::TextureFormat::RGBA8Unorm) {
+      g_computePipelines[conv.fmt] = create_compute_pipeline(conv, g_computeLayoutRGBA);
+    }
+  }
+}
+
 static wgpu::RenderPipeline create_pipeline(const ConvPipeline& conv, const std::string_view shaderPreamble,
                                             const wgpu::BindGroupLayout& bindGroupLayout) {
   std::string shaderSource;
@@ -504,14 +646,15 @@ void initialize() {
   };
   g_depthBindGroupLayout = g_device.CreateBindGroupLayout(&depthBindGroupLayoutDescriptor);
 
+  const std::string colorPreamble = std::string(FragmentSample) + std::string(ShaderPreamble);
   // Native RAM readback uses RGBA even when the EFB/surface uses BGRA.
   // Build both variants here; frame workers only read the completed map.
   for (const auto format : {wgpu::TextureFormat::RGBA8Unorm, wgpu::TextureFormat::BGRA8Unorm}) {
     g_blitPipelines[format] = create_pipeline(
-        {GX_TF_RGBA8, FragPassthrough, format, "TexCopyConv Blit"}, ShaderPreamble, g_bindGroupLayout);
+        {GX_TF_RGBA8, FragPassthrough, format, "TexCopyConv Blit"}, colorPreamble, g_bindGroupLayout);
   }
   for (const auto& conv : ConvPipelines) {
-    g_pipelines[conv.fmt] = create_pipeline(conv, ShaderPreamble, g_bindGroupLayout);
+    g_pipelines[conv.fmt] = create_pipeline(conv, colorPreamble, g_bindGroupLayout);
     if (conv.outputFormat != to_wgpu(conv.fmt)) {
       Log.fatal("Output format mismatch for {}", conv.fmt);
     }
@@ -538,11 +681,16 @@ void initialize() {
       .minFilter = wgpu::FilterMode::Linear,
   };
   g_linearSampler = g_device.CreateSampler(&linearSamplerDescriptor);
+  initialize_compute();
 }
 
 void shutdown() {
   g_pipelines.clear();
   g_blitPipelines.clear();
+  g_computePipelines.clear();
+  g_computeBlitPipelines.clear();
+  g_computeLayoutRGBA = {};
+  g_computeLayoutBGRA = {};
   g_bindGroupLayout = {};
   g_depthBindGroupLayout = {};
   g_nearestSampler = {};
@@ -635,6 +783,61 @@ void blit(const wgpu::CommandEncoder& cmd, const ConvRequest& req) {
     Log.fatal("Unsupported blit destination format {}", static_cast<int>(req.dst->format));
   }
   execute(cmd, req, it->second);
+}
+
+bool batch_size(uint32_t width, uint32_t height, wgpu::TextureFormat format) noexcept {
+  static constexpr uint32_t MaxPixels = 128 * 128;
+  return batching_enabled() && width * height <= MaxPixels &&
+         (format == wgpu::TextureFormat::RGBA8Unorm ||
+          (format == wgpu::TextureFormat::BGRA8Unorm && g_device.HasFeature(wgpu::FeatureName::BGRA8UnormStorage)));
+}
+
+bool can_batch(const ConvRequest& req, bool convert) noexcept {
+  if (!batching_enabled() || !req.dst || !req.dst->attachmentTextureView ||
+      (req.dst->texture.GetUsage() & wgpu::TextureUsage::StorageBinding) == wgpu::TextureUsage::None) {
+    return false;
+  }
+  return convert ? req.dst->format == wgpu::TextureFormat::RGBA8Unorm && g_computePipelines.contains(req.fmt)
+                 : g_computeBlitPipelines.contains(req.dst->format);
+}
+
+void run_batch(const wgpu::CommandEncoder& cmd, const std::vector<BatchedCopy>& copies) {
+  if (copies.empty()) {
+    return;
+  }
+  static bool s_logged = false;
+  if (!s_logged && copies.size() > 1) {
+    s_logged = true;
+    Log.info("Small EFB copies share compute passes (first one: {} copies)", copies.size());
+  }
+  static constexpr wgpu::ComputePassDescriptor passDescriptor{.label = "TexCopyConv Compute Pass"};
+  const auto pass = cmd.BeginComputePass(&passDescriptor);
+  for (const auto& [req, convert] : copies) {
+    const std::array entries{
+        wgpu::BindGroupEntry{
+            .binding = 0,
+            .sampler = req.sampleFilter == SampleFilter::Linear ? g_linearSampler : g_nearestSampler,
+        },
+        wgpu::BindGroupEntry{.binding = 1, .textureView = req.srcView},
+        wgpu::BindGroupEntry{
+            .binding = 2,
+            .buffer = g_uniformBuffer,
+            .offset = req.uniformRange.offset,
+            .size = req.uniformRange.size,
+        },
+        wgpu::BindGroupEntry{.binding = 3, .textureView = req.dst->attachmentTextureView},
+    };
+    const wgpu::BindGroupDescriptor descriptor{
+        .layout = req.dst->format == wgpu::TextureFormat::BGRA8Unorm ? g_computeLayoutBGRA : g_computeLayoutRGBA,
+        .entryCount = entries.size(),
+        .entries = entries.data(),
+    };
+    pass.SetPipeline(convert ? g_computePipelines.find(req.fmt)->second
+                             : g_computeBlitPipelines.find(req.dst->format)->second);
+    pass.SetBindGroup(0, g_device.CreateBindGroup(&descriptor));
+    pass.DispatchWorkgroups((req.dst->size.width + 7) / 8, (req.dst->size.height + 7) / 8);
+  }
+  pass.End();
 }
 
 } // namespace aurora::gfx::tex_copy_conv

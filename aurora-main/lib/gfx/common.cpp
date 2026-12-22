@@ -575,9 +575,20 @@ bool add_resolve_patch(const TextureHandle& source, TextureHandle dst, uint32_t 
     if (pass.resolveTarget != source) {
       continue;
     }
-    // One scratch texture per patch size: the blits and copies are encoded in order.
-    static absl::flat_hash_map<uint64_t, TextureHandle> natives;
-    auto& native = natives[(static_cast<uint64_t>(width) << 32) | height];
+    // A scratch texture per patch of the frame, reused by the next one: a frame's blits are encoded together
+    // (tex_copy_conv::run_batch), before the copies out of them.
+    static absl::flat_hash_map<uint64_t, std::vector<TextureHandle>> natives;
+    size_t nth = 0;
+    for (const auto& other : g_renderPasses) {
+      nth += std::count_if(other.patches.begin(), other.patches.end(), [&](const RenderPass::Patch& patch) {
+        return patch.width == width && patch.height == height;
+      });
+    }
+    auto& pool = natives[(static_cast<uint64_t>(width) << 32) | height];
+    if (pool.size() <= nth) {
+      pool.resize(nth + 1);
+    }
+    auto& native = pool[nth];
     if (!native) {
       native = new_conv_texture(width, height, GX_TF_RGBA8, "GX resolve patch");
     }
@@ -1638,9 +1649,31 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
   const bool depthCopied = std::any_of(
       renderPasses.begin() + static_cast<ptrdiff_t>(std::min(lastDrawn, renderPasses.size())), renderPasses.end(),
       [](const RenderPass& pass) { return pass.resolveTarget && gx::is_depth_format(pass.resolveFormat); });
+  // Small copies wait here until something needs their result, to share one compute pass.
+  static std::vector<tex_copy_conv::BatchedCopy> s_copies;
+  static std::vector<const RenderPass::Patch*> s_patchCopies;
+  const auto copyPatch = [&cmd](const RenderPass::Patch& patch) {
+    patch.dst->materialize();  // a static texture (TextureRef::lazy)
+    const wgpu::TexelCopyTextureInfo src{.texture = patch.native->texture};
+    const wgpu::TexelCopyTextureInfo dst{
+        .texture = patch.dst->texture,
+        .origin = wgpu::Origin3D{.x = patch.x, .y = patch.y},
+    };
+    const wgpu::Extent3D size{.width = patch.width, .height = patch.height, .depthOrArrayLayers = 1};
+    cmd.CopyTextureToTexture(&src, &dst, &size);
+  };
+  const auto flushCopies = [&cmd, &copyPatch] {
+    tex_copy_conv::run_batch(cmd, s_copies);
+    s_copies.clear();
+    for (const auto* patch : s_patchCopies) {
+      copyPatch(*patch);
+    }
+    s_patchCopies.clear();
+  };
   for (u32 i = 0; i < renderPasses.size(); ++i) {
     const auto& passInfo = renderPasses[i];
-    if (encodeTextureBakes) {
+    if (encodeTextureBakes && !passInfo.paletteConvs.empty()) {
+      flushCopies();
       for (const auto& conv : passInfo.paletteConvs) {
         tex_palette_conv::run(cmd, conv);
       }
@@ -1691,6 +1724,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
     };
 
     if (!passInfo.joined) {
+      flushCopies();
       auto pass = cmd.BeginRenderPass(&renderPassDescriptor);
       render_pass_impl(pass, renderPasses, i, interpolatedFrame, debugFrame);
       pass.End();
@@ -1704,7 +1738,8 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
       const bool isDepth = gx::is_depth_format(passInfo.resolveFormat);
       wgpu::Texture resolveSourceTexture = passInfo.copySourceTexture;
       wgpu::TextureView resolveSourceView = isDepth ? passInfo.copySourceDepthView : passInfo.copySourceView;
-      if (passInfo.snapshotColorResolveSource && passInfo.resolveSourceSnapshot) {
+      const bool resolveSourceSnapshotTaken = passInfo.snapshotColorResolveSource && passInfo.resolveSourceSnapshot;
+      if (resolveSourceSnapshotTaken) {
         const wgpu::TexelCopyTextureInfo src{
             .texture = passInfo.copySourceTexture,
             .origin = wgpu::Origin3D{
@@ -1737,7 +1772,15 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
                               : tex_copy_conv::SampleFilter::Nearest,
           .forceOpaqueAlpha = passInfo.resolveForceOpaqueAlpha,
       };
-      if (passInfo.resolveNeedsConversion) {
+      const bool sampled = passInfo.resolveNeedsConversion || passInfo.resolveNeedsShaderSampling;
+      const bool batched = sampled && !resolveSourceSnapshotTaken &&
+                           tex_copy_conv::can_batch(convReq, passInfo.resolveNeedsConversion);
+      if (!batched) {
+        flushCopies();
+      }
+      if (batched) {
+        s_copies.push_back({convReq, passInfo.resolveNeedsConversion});
+      } else if (passInfo.resolveNeedsConversion) {
         tex_copy_conv::run(cmd, convReq);
       } else if (passInfo.resolveNeedsShaderSampling) {
         tex_copy_conv::blit(cmd, convReq);
@@ -1768,24 +1811,25 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
         if (!patch.dst || !patch.native) {
           continue;
         }
-        tex_copy_conv::blit(cmd, tex_copy_conv::ConvRequest{
-                                     .fmt = GX_TF_RGBA8,
-                                     .srcView = passInfo.resolveTarget->sampleTextureView,
-                                     .uniformRange = patch.uniformRange,
-                                     .dst = patch.native,
-                                     .sampleFilter = tex_copy_conv::SampleFilter::Linear,
-                                 });
-        patch.dst->materialize();  // a static texture (TextureRef::lazy)
-        const wgpu::TexelCopyTextureInfo src{.texture = patch.native->texture};
-        const wgpu::TexelCopyTextureInfo dst{
-            .texture = patch.dst->texture,
-            .origin = wgpu::Origin3D{.x = patch.x, .y = patch.y},
+        const tex_copy_conv::ConvRequest patchReq{
+            .fmt = GX_TF_RGBA8,
+            .srcView = passInfo.resolveTarget->sampleTextureView,
+            .uniformRange = patch.uniformRange,
+            .dst = patch.native,
+            .sampleFilter = tex_copy_conv::SampleFilter::Linear,
         };
-        const wgpu::Extent3D size{.width = patch.width, .height = patch.height, .depthOrArrayLayers = 1};
-        cmd.CopyTextureToTexture(&src, &dst, &size);
+        if (tex_copy_conv::can_batch(patchReq, false)) {
+          s_copies.push_back({patchReq, false});
+          s_patchCopies.push_back(&patch);
+        } else {
+          flushCopies();
+          tex_copy_conv::blit(cmd, patchReq);
+          copyPatch(patch);
+        }
       }
     }
   }
+  flushCopies();
   if (finalize) {
     recycle_render_passes(renderPasses);
   }

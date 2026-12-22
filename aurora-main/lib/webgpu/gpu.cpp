@@ -1048,6 +1048,10 @@ bool initialize(AuroraBackend auroraBackend, bool allowSoftware) {
       }
       // The presenter calls device and queue methods while the frame worker encodes, which Dawn only
       // supports with this feature; without it the two race inside the device's dynamic uploader.
+      // Small EFB copies as compute (tex_copy_conv::run_batch) write surface-format textures.
+      if (feature == wgpu::FeatureName::BGRA8UnormStorage) {
+        requiredFeatures.push_back(feature);
+      }
       if (feature == wgpu::FeatureName::ImplicitDeviceSynchronization) {
         implicitDeviceSynchronizationSupported = true;
         requiredFeatures.push_back(feature);

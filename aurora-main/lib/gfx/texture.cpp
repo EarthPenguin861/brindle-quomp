@@ -4,6 +4,7 @@
 #include "../webgpu/gpu.hpp"
 #include "aurora/aurora.h"
 #include "texture.hpp"
+#include "tex_copy_conv.hpp"
 #include "texture_convert.hpp"
 #include "../gx/gx_fmt.hpp"
 
@@ -229,7 +230,9 @@ TextureHandle new_render_texture(uint32_t width, uint32_t height, u32 gxFormat, 
   const wgpu::TextureDescriptor textureDescriptor{
       .label = label,
       .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::CopyDst |
-               wgpu::TextureUsage::RenderAttachment,
+               wgpu::TextureUsage::RenderAttachment |
+               (tex_copy_conv::batch_size(width, height, wgpuFormat) ? wgpu::TextureUsage::StorageBinding
+                                                                     : wgpu::TextureUsage::None),
       .dimension = wgpu::TextureDimension::e2D,
       .size = size,
       .format = wgpuFormat,
@@ -263,7 +266,9 @@ TextureHandle new_conv_texture(uint32_t width, uint32_t height, u32 gxFormat, co
   const wgpu::TextureDescriptor textureDescriptor{
       .label = label,
       .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc |
-               wgpu::TextureUsage::RenderAttachment,
+               wgpu::TextureUsage::RenderAttachment |
+               (tex_copy_conv::batch_size(width, height, wgpuFormat) ? wgpu::TextureUsage::StorageBinding
+                                                                     : wgpu::TextureUsage::None),
       .dimension = wgpu::TextureDimension::e2D,
       .size = size,
       .format = wgpuFormat,
