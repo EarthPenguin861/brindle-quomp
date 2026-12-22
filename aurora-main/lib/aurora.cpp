@@ -79,6 +79,9 @@ Module Log("aurora");
 
 std::atomic<uint32_t> g_captureFrame{UINT32_MAX};
 std::string g_captureOutputPath;
+// NSMBW: capture every this many frames into g_captureDirectory (playtests); set before the first frame.
+uint32_t g_captureEvery = 0;
+std::string g_captureDirectory;
 
 using PresentClock = std::chrono::steady_clock;
 
@@ -532,9 +535,12 @@ std::optional<PendingFrameCapture> encode_frame_capture(const wgpu::CommandEncod
                                                         const webgpu::PresentSource& source) {
   const uint32_t requestedFrame = g_captureFrame.load(std::memory_order_acquire);
   const uint32_t currentFrame = gfx::current_frame();
-  if (requestedFrame == UINT32_MAX || currentFrame < requestedFrame) return std::nullopt;
-  g_captureFrame.store(UINT32_MAX, std::memory_order_release);
-  if (currentFrame != requestedFrame) {
+  const bool periodic = g_captureEvery != 0 && currentFrame % g_captureEvery == 0;
+  if (!periodic) {
+    if (requestedFrame == UINT32_MAX || currentFrame < requestedFrame) return std::nullopt;
+    g_captureFrame.store(UINT32_MAX, std::memory_order_release);
+  }
+  if (!periodic && currentFrame != requestedFrame) {
     Log.error("Missed requested frame capture {} (current frame {})", requestedFrame, currentFrame);
     return std::nullopt;
   }
@@ -577,7 +583,7 @@ std::optional<PendingFrameCapture> encode_frame_capture(const wgpu::CommandEncod
       .bytesPerRow = bytesPerRow,
       .bufferSize = bufferSize,
       .bgra = bgra,
-      .path = g_captureOutputPath,
+      .path = periodic ? g_captureDirectory + "/shot-" + std::to_string(currentFrame) + ".bmp" : g_captureOutputPath,
   };
 }
 
@@ -2436,6 +2442,10 @@ uint32_t aurora_get_frame_interpolation_fps() {
 void aurora_request_frame_capture(uint32_t frame, const char* outputPath) {
   aurora::g_captureOutputPath = outputPath != nullptr ? outputPath : "frame_capture.bmp";
   aurora::g_captureFrame.store(frame, std::memory_order_release);
+}
+void aurora_request_periodic_capture(uint32_t every, const char* directory) {
+  aurora::g_captureDirectory = directory;
+  aurora::g_captureEvery = every;
 }
 bool aurora_flush_efb_copies_to_ram() {
 #ifdef AURORA_ENABLE_GX

@@ -1680,6 +1680,11 @@ int RuntimeMain(int argc, char** argv) {
                 aurora_request_frame_capture(static_cast<uint32_t>(number),
                                              (GetRunLogDirectory() / "frame.bmp").c_str());
         }
+        // NSMBW_CAPTURE_EVERY=<frames>: shot-<frame>.bmp next to the log, for playtests without a screen.
+        if (const char* every = std::getenv("NSMBW_CAPTURE_EVERY")) {
+            aurora_request_periodic_capture(static_cast<uint32_t>(std::strtoul(every, nullptr, 10)),
+                                            GetRunLogDirectory().c_str());
+        }
 #endif
         GxGuestWrite::InstallAuroraHooks();
         AxfxReverbNative::Install();
