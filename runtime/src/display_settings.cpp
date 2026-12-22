@@ -91,6 +91,11 @@ bool SurfaceWiderThan169() {
 // surface, so it renders 1:1 (a 2560x1080 surface in Fill renders 2560x1080, with the game's view
 // widened to match), not the window size with the EFB's workspace rows squeezed in.
 float RenderLines(float renderScale, int32_t aspect) {
+    // NSMBW_RENDER_LINES=<n> instead of the setting (testing).
+    static const char* const forced = std::getenv("NSMBW_RENDER_LINES");
+    if (forced != nullptr && std::atoi(forced) >= 120) {
+        return static_cast<float>(std::atoi(forced));
+    }
     if (renderScale > 0.0f || g_surfaceWidth == 0 || g_surfaceHeight == 0) {
         return LinesForScale(renderScale);
     }

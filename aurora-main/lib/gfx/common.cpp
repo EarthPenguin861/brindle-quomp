@@ -1559,6 +1559,49 @@ static void join_render_passes(std::vector<RenderPass>& passes) {
 }
 // END join_render_passes
 
+#if defined(__APPLE__) && TARGET_OS_TV
+// NSMBW_DRAW_PROBE=<n> (testing): what the GPU's time goes to. Leaves out one n-th of the frame's draws at a
+// time for 1.5 s, with 1.5 s of whole frames before each; set it against the HUD's GPU times by the clock.
+static void probe_draws(std::vector<RenderPass>& passes) {
+  static const int slices = [] {
+    const char* value = std::getenv("NSMBW_DRAW_PROBE");
+    return value != nullptr ? std::atoi(value) : 0;
+  }();
+  if (slices <= 0) {
+    return;
+  }
+  const auto isDraw = [](const Command& command) {
+    return command.type == CommandType::Draw && command.data.draw.type != ShaderType::Clear;
+  };
+  size_t total = 0;
+  for (const auto& pass : passes) {
+    total += static_cast<size_t>(std::count_if(pass.commands.begin(), pass.commands.end(), isDraw));
+  }
+  static const auto start = std::chrono::steady_clock::now();
+  static int64_t last = -1;
+  const int64_t window = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() / 1500;
+  const int slice = window % 2 == 0 ? -1 : static_cast<int>(window / 2 % slices);
+  const size_t from = slice < 0 ? 0 : total * slice / slices, to = slice < 0 ? 0 : total * (slice + 1) / slices;
+  if (window != last) {
+    last = window;
+    const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::system_clock::now().time_since_epoch()).count();
+    std::fprintf(stderr, "[probe] t=%lld slice %d: without draws %zu-%zu of %zu in %zu passes\n", now, slice, from, to, total,
+                 passes.size());
+  }
+  size_t index = 0;
+  for (auto& pass : passes) {
+    std::erase_if(pass.commands, [&](const Command& command) {
+      if (!isDraw(command)) {
+        return false;
+      }
+      const size_t at = index++;
+      return at >= from && at < to;
+    });
+  }
+}
+#endif
+
 void take_pass_stats(uint64_t (&out)[5]) noexcept {
   out[0] = g_statPasses.exchange(0, std::memory_order_relaxed);
   out[1] = g_statJoined.exchange(0, std::memory_order_relaxed);
@@ -1794,6 +1837,7 @@ void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, int32_t interpolatedF
   }();
   if (join && finalize && interpolatedFrame < 0 && gx::interpolated_frame_count() == 0) {
     join_render_passes(frame.data().passes);
+    probe_draws(frame.data().passes);
   }
 #endif
   render_impl(frame.data().passes, cmd, interpolatedFrame, finalize, frame.data().debug, frame.data().depthMapping, true, efbDone);

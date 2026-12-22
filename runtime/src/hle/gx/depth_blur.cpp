@@ -48,7 +48,10 @@ void LogUse(bool dropped) {
 
 extern "C" void DepthBlurInternalDraw_802c3cb0(CpuContext* ctx) {
     const bool step2 = (ctx->gpr[4] & 0xFFFFu) == 2;
-    const bool off = (RuntimeGameGraphicsOptions::DisabledPostProcessingPaths() & kDepthBlurOffBit) != 0;
+    static const char* const forced = std::getenv("NSMBW_DEPTH_BLUR");  // 0 or 1 instead of the setting (testing)
+    const bool off = forced != nullptr
+                         ? forced[0] == '0'
+                         : (RuntimeGameGraphicsOptions::DisabledPostProcessingPaths() & kDepthBlurOffBit) != 0;
     const bool drop = step2 && off;
     if (step2) {
         LogUse(drop);

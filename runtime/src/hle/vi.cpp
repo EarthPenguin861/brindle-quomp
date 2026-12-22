@@ -648,6 +648,28 @@ void LogSceneChanges() {
     }
 }
 
+// NSMBW_DEMO=<world>-<course> (testing): the title screen's demos are all that course's, for comparing the
+// same play. The game shuffles the order of its 15 demo courses (0x802F49D0, world and course from 0) into
+// 0x803741BC (dScStage_c::setTitleReplayRandomTable); here every entry becomes the wanted one.
+static void ForceDemoCourse() {
+    static const int wanted = [] {
+        int w = 0, c = 0;
+        const char* value = std::getenv("NSMBW_DEMO");
+        return value != nullptr && std::sscanf(value, "%d-%d", &w, &c) == 2 ? ((w - 1) << 8) | (c < 10 ? c - 1 : c) : -1;
+    }();
+    if (wanted < 0) {
+        return;
+    }
+    for (uint32_t i = 0; i < 15; ++i) {
+        if (Memory::Read8(0x802F49D0u + 2 * i) == (wanted >> 8) && Memory::Read8(0x802F49D1u + 2 * i) == (wanted & 255)) {
+            for (uint32_t k = 0; k < 15; ++k) {
+                Memory::Write8(0x803741BCu + k, static_cast<uint8_t>(i));
+            }
+            return;
+        }
+    }
+}
+
 void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool serviceAurora) {
     // Prevent re-entry - this can happen if OSWakeupThread triggers SelectThread
     // which goes idle and calls ProcessTimerEvents again
@@ -657,6 +679,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
     StartStallWatchdogOnce();
     LogGuestModulesOnce();
     LogSceneChanges();
+    ForceDemoCourse();
     GameplayOptions::OnRetrace();
 
     uint32_t preCb = 0;
