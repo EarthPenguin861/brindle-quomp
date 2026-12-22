@@ -25,6 +25,9 @@
 #include <windows.h>
 #elif defined(__linux__)
 #include <pthread.h>
+#elif defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <pthread.h>
 #endif
 
 namespace aurora::gx::fifo {
@@ -141,6 +144,14 @@ GxThread& gx_thread() {
       }
 #elif defined(__linux__)
       pthread_setname_np(pthread_self(), "GXThread");
+#elif defined(__APPLE__) && TARGET_OS_TV
+      pthread_setname_np("GXThread");
+      // The game thread waits for this thread several times a frame. Left alone it runs at the
+      // default priority, below the encode thread, and with two cores the game then waits for a
+      // helper that is itself waiting for a core. NSMBW_HELPER_QOS=0 leaves it at the default.
+      if (const char* value = std::getenv("NSMBW_HELPER_QOS"); value == nullptr || value[0] != '0') {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+      }
 #endif
       for (;;) {
         std::vector<uint8_t> job;

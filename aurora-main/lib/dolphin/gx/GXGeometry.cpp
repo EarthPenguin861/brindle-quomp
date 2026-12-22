@@ -1,5 +1,4 @@
 #include <array>
-#include <cstring>
 
 #include "gx.hpp"
 #include "__gx.h"
@@ -174,86 +173,54 @@ static inline bool vat_shadow_matches(GXVtxFmt vtxfmt) {
          __gx->sentVatB[vtxfmt] == __gx->vatB[vtxfmt] && __gx->sentVatC[vtxfmt] == __gx->vatC[vtxfmt];
 }
 
-// Most draws hand over the complete vertex layout again, unchanged. A list that was the last one
-// applied, onto a state that is still what it left behind, sets every register to the value it
-// already has, so only the dirty check that follows is left to do. The state is compared, not
-// assumed: anything else that writes it makes the list take the full path.
-struct AppliedVtxDesc {
-  std::array<GXVtxDescList, 27> list;
-  size_t count = 0; // 0: nothing remembered
-  u32 vcdLo, vcdHi, nrmType;
-  u8 hasNrms, hasBiNrms;
-  std::array<u8, sizeof(__gx->vtxDescTypes)> types;
-
-  bool holds(const GXVtxDescList* other) const {
-    if (count == 0 || __gx->vcdLo != vcdLo || __gx->vcdHi != vcdHi || __gx->nrmType != nrmType ||
-        __gx->hasNrms != hasNrms || __gx->hasBiNrms != hasBiNrms) {
-      return false;
-    }
-    for (size_t i = 0; i < count; ++i) {
-      if (other[i].attr != list[i].attr || other[i].type != list[i].type) {
-        return false;
-      }
-    }
-    return other[count].attr == GX_VA_NULL && std::memcmp(&__gx->vtxDescTypes, types.data(), types.size()) == 0;
-  }
-
-  void remember(const GXVtxDescList* other) {
-    count = 0;
-    size_t n = 0;
-    for (; other[n].attr != GX_VA_NULL; ++n) {
-      if (n == list.size()) {
-        return;
-      }
-      list[n] = other[n];
-    }
-    vcdLo = __gx->vcdLo;
-    vcdHi = __gx->vcdHi;
-    nrmType = __gx->nrmType;
-    hasNrms = __gx->hasNrms;
-    hasBiNrms = __gx->hasBiNrms;
-    std::memcpy(types.data(), &__gx->vtxDescTypes, types.size());
-    count = n;
-  }
+// Where each attribute's bits sit in the vertex descriptor and format registers. Every draw hands
+// over its complete layout, about 25 attributes twice, and neighbouring draws use different ones,
+// so the two list functions below go through these instead of a switch per attribute.
+struct VcdField {
+  u8 reg; // 0: vcdLo, 1: vcdHi, 2: none (the normals, which share one field, and the arrays)
+  u8 shift;
+  u8 mask;
 };
-static AppliedVtxDesc sAppliedVtxDesc;
-
-struct AppliedVtxFmt {
-  std::array<GXVtxAttrFmtList, 27> list;
-  size_t count = 0;
-  u32 va, vb, vc;
-  std::array<u8, sizeof(__gx->vatSpec[0])> spec;
-
-  bool holds(GXVtxFmt fmt, const GXVtxAttrFmtList* other) const {
-    if (count == 0 || __gx->vatA[fmt] != va || __gx->vatB[fmt] != vb || __gx->vatC[fmt] != vc) {
-      return false;
-    }
-    for (size_t i = 0; i < count; ++i) {
-      if (other[i].attr != list[i].attr || other[i].cnt != list[i].cnt || other[i].type != list[i].type ||
-          other[i].frac != list[i].frac) {
-        return false;
-      }
-    }
-    return other[count].attr == GX_VA_NULL && std::memcmp(&__gx->vatSpec[fmt], spec.data(), spec.size()) == 0;
+static constexpr auto kVcdFields = [] {
+  std::array<VcdField, GX_VA_MAX_ATTR> fields{};
+  for (auto& field : fields) {
+    field = {2, 0, 0};
   }
-
-  void remember(GXVtxFmt fmt, const GXVtxAttrFmtList* other) {
-    count = 0;
-    size_t n = 0;
-    for (; other[n].attr != GX_VA_NULL; ++n) {
-      if (n == list.size()) {
-        return;
-      }
-      list[n] = other[n];
-    }
-    va = __gx->vatA[fmt];
-    vb = __gx->vatB[fmt];
-    vc = __gx->vatC[fmt];
-    std::memcpy(spec.data(), &__gx->vatSpec[fmt], spec.size());
-    count = n;
+  for (u8 i = 0; i <= GX_VA_TEX7MTXIDX - GX_VA_PNMTXIDX; ++i) {
+    fields[GX_VA_PNMTXIDX + i] = {0, i, 1};
   }
+  fields[GX_VA_POS] = {0, 9, 3};
+  fields[GX_VA_CLR0] = {0, 13, 3};
+  fields[GX_VA_CLR1] = {0, 15, 3};
+  for (u8 i = 0; i <= GX_VA_TEX7 - GX_VA_TEX0; ++i) {
+    fields[GX_VA_TEX0 + i] = {1, static_cast<u8>(i * 2), 3};
+  }
+  return fields;
+}();
+
+// cnt, type and frac are neighbours (1, 3 and 5 bits) for every one of these but TEX4.
+struct VatField {
+  u8 reg; // 0: A, 1: B, 2: C, 3: takes SETVAT
+  u8 shift;
+  u16 mask;
 };
-static std::array<AppliedVtxFmt, GX_MAX_VTXFMT> sAppliedVtxFmt;
+static constexpr auto kVatFields = [] {
+  std::array<VatField, GX_VA_MAX_ATTR> fields{};
+  for (auto& field : fields) {
+    field = {3, 0, 0};
+  }
+  fields[GX_VA_POS] = {0, 0, 0x1ff};
+  fields[GX_VA_CLR0] = {0, 13, 0xf};
+  fields[GX_VA_CLR1] = {0, 17, 0xf};
+  fields[GX_VA_TEX0] = {0, 21, 0x1ff};
+  fields[GX_VA_TEX1] = {1, 0, 0x1ff};
+  fields[GX_VA_TEX2] = {1, 9, 0x1ff};
+  fields[GX_VA_TEX3] = {1, 18, 0x1ff};
+  fields[GX_VA_TEX5] = {2, 5, 0x1ff};
+  fields[GX_VA_TEX6] = {2, 14, 0x1ff};
+  fields[GX_VA_TEX7] = {2, 23, 0x1ff};
+  return fields;
+}();
 
 extern "C" {
 
@@ -301,30 +268,32 @@ void GXSetSourceVtxDesc(GXAttr attr, GXAttrType type) {
 }
 
 void GXSetVtxDescv(GXVtxDescList* list) {
-  if (sAppliedVtxDesc.holds(list)) {
-    if (aurora::gx::fifo::in_display_list() || !vcd_shadow_matches()) {
-      __gx->dirtyState |= 8;
-    }
-    return;
-  }
-
-  const GXVtxDescList* const applied = list;
   const u32 oldVcdLo = __gx->vcdLo;
   const u32 oldVcdHi = __gx->vcdHi;
   const u8 oldHasNrms = __gx->hasNrms;
   const u8 oldHasBiNrms = __gx->hasBiNrms;
   const u32 oldNrmType = __gx->nrmType;
 
+  u32 vcd[2] = {oldVcdLo, oldVcdHi};
   while (list->attr != GX_VA_NULL) {
-    SETVCDATTR(list->attr, list->type);
+    const auto attr = static_cast<u32>(list->attr);
+    if (attr < kVcdFields.size() && kVcdFields[attr].reg != 2) {
+      const VcdField field = kVcdFields[attr];
+      vcd[field.reg] = (vcd[field.reg] & ~(static_cast<u32>(field.mask) << field.shift)) |
+                       (static_cast<u32>(list->type) << field.shift);
+      __gx->vtxDescTypes[attr] = static_cast<u8>(list->type);
+    } else {
+      SETVCDATTR(list->attr, list->type); // the normals: no register bits of their own
+    }
     ++list;
   }
+  __gx->vcdLo = vcd[0];
+  __gx->vcdHi = vcd[1];
   if (__gx->hasNrms || __gx->hasBiNrms) {
     SET_REG_FIELD(0, __gx->vcdLo, 2, 11, __gx->nrmType);
   } else {
     SET_REG_FIELD(0, __gx->vcdLo, 2, 11, 0);
   }
-  sAppliedVtxDesc.remember(applied);
   if (aurora::gx::fifo::in_display_list() || __gx->vcdLo != oldVcdLo || __gx->vcdHi != oldVcdHi ||
       __gx->hasNrms != oldHasNrms || __gx->hasBiNrms != oldHasBiNrms ||
       __gx->nrmType != oldNrmType || !vcd_shadow_matches()) {
@@ -373,28 +342,26 @@ void GXSetVtxAttrFmtv(GXVtxFmt vtxfmt, const GXVtxAttrFmtList* list) {
   CHECK(vtxfmt >= GX_VTXFMT0 && vtxfmt < GX_MAX_VTXFMT, "invalid vtxfmt {}", underlying(vtxfmt));
   CHECK(list != nullptr, "null vtx attr fmt list");
 
-  if (sAppliedVtxFmt[vtxfmt].holds(vtxfmt, list)) {
-    if (aurora::gx::fifo::in_display_list() || !vat_shadow_matches(vtxfmt)) {
-      __gx->dirtyState |= 0x10;
-      __gx->dirtyVAT |= static_cast<u8>(1 << vtxfmt);
-    }
-    return;
-  }
-
-  const GXVtxAttrFmtList* const applied = list;
   u32* va = &__gx->vatA[vtxfmt];
   u32* vb = &__gx->vatB[vtxfmt];
   u32* vc = &__gx->vatC[vtxfmt];
   const u32 oldVa = *va;
   const u32 oldVb = *vb;
   const u32 oldVc = *vc;
+  u32* const vat[3] = {va, vb, vc};
   while (list->attr != GX_VA_NULL) {
     CHECK(list->attr >= GX_VA_POS && list->attr < GX_VA_MAX_ATTR, "invalid attr {}", underlying(list->attr));
-    SETVAT(va, vb, vc, list->attr, list->cnt, list->type, list->frac);
+    const VatField field = kVatFields[list->attr];
+    if (field.reg != 3) {
+      const u32 bits = (static_cast<u32>(list->cnt) | static_cast<u32>(list->type) << 1 |
+                        static_cast<u32>(list->frac) << 4) & field.mask;
+      *vat[field.reg] = (*vat[field.reg] & ~(static_cast<u32>(field.mask) << field.shift)) | (bits << field.shift);
+    } else {
+      SETVAT(va, vb, vc, list->attr, list->cnt, list->type, list->frac);
+    }
     __gx->vatSpec[vtxfmt][list->attr] = vat_spec(list->cnt, list->type, list->frac);
     ++list;
   }
-  sAppliedVtxFmt[vtxfmt].remember(vtxfmt, applied);
 
   if (aurora::gx::fifo::in_display_list() || *va != oldVa || *vb != oldVb || *vc != oldVc ||
       !vat_shadow_matches(vtxfmt)) {
