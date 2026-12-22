@@ -1,3 +1,6 @@
+#include <array>
+#include <cstring>
+
 #include "gx.hpp"
 #include "__gx.h"
 #include "dolphin/gd/GDGeometry.h"
@@ -171,6 +174,87 @@ static inline bool vat_shadow_matches(GXVtxFmt vtxfmt) {
          __gx->sentVatB[vtxfmt] == __gx->vatB[vtxfmt] && __gx->sentVatC[vtxfmt] == __gx->vatC[vtxfmt];
 }
 
+// Most draws hand over the complete vertex layout again, unchanged. A list that was the last one
+// applied, onto a state that is still what it left behind, sets every register to the value it
+// already has, so only the dirty check that follows is left to do. The state is compared, not
+// assumed: anything else that writes it makes the list take the full path.
+struct AppliedVtxDesc {
+  std::array<GXVtxDescList, 27> list;
+  size_t count = 0; // 0: nothing remembered
+  u32 vcdLo, vcdHi, nrmType;
+  u8 hasNrms, hasBiNrms;
+  std::array<u8, sizeof(__gx->vtxDescTypes)> types;
+
+  bool holds(const GXVtxDescList* other) const {
+    if (count == 0 || __gx->vcdLo != vcdLo || __gx->vcdHi != vcdHi || __gx->nrmType != nrmType ||
+        __gx->hasNrms != hasNrms || __gx->hasBiNrms != hasBiNrms) {
+      return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      if (other[i].attr != list[i].attr || other[i].type != list[i].type) {
+        return false;
+      }
+    }
+    return other[count].attr == GX_VA_NULL && std::memcmp(&__gx->vtxDescTypes, types.data(), types.size()) == 0;
+  }
+
+  void remember(const GXVtxDescList* other) {
+    count = 0;
+    size_t n = 0;
+    for (; other[n].attr != GX_VA_NULL; ++n) {
+      if (n == list.size()) {
+        return;
+      }
+      list[n] = other[n];
+    }
+    vcdLo = __gx->vcdLo;
+    vcdHi = __gx->vcdHi;
+    nrmType = __gx->nrmType;
+    hasNrms = __gx->hasNrms;
+    hasBiNrms = __gx->hasBiNrms;
+    std::memcpy(types.data(), &__gx->vtxDescTypes, types.size());
+    count = n;
+  }
+};
+static AppliedVtxDesc sAppliedVtxDesc;
+
+struct AppliedVtxFmt {
+  std::array<GXVtxAttrFmtList, 27> list;
+  size_t count = 0;
+  u32 va, vb, vc;
+  std::array<u8, sizeof(__gx->vatSpec[0])> spec;
+
+  bool holds(GXVtxFmt fmt, const GXVtxAttrFmtList* other) const {
+    if (count == 0 || __gx->vatA[fmt] != va || __gx->vatB[fmt] != vb || __gx->vatC[fmt] != vc) {
+      return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      if (other[i].attr != list[i].attr || other[i].cnt != list[i].cnt || other[i].type != list[i].type ||
+          other[i].frac != list[i].frac) {
+        return false;
+      }
+    }
+    return other[count].attr == GX_VA_NULL && std::memcmp(&__gx->vatSpec[fmt], spec.data(), spec.size()) == 0;
+  }
+
+  void remember(GXVtxFmt fmt, const GXVtxAttrFmtList* other) {
+    count = 0;
+    size_t n = 0;
+    for (; other[n].attr != GX_VA_NULL; ++n) {
+      if (n == list.size()) {
+        return;
+      }
+      list[n] = other[n];
+    }
+    va = __gx->vatA[fmt];
+    vb = __gx->vatB[fmt];
+    vc = __gx->vatC[fmt];
+    std::memcpy(spec.data(), &__gx->vatSpec[fmt], spec.size());
+    count = n;
+  }
+};
+static std::array<AppliedVtxFmt, GX_MAX_VTXFMT> sAppliedVtxFmt;
+
 extern "C" {
 
 void GXSetVtxDesc(GXAttr attr, GXAttrType type) {
@@ -217,6 +301,14 @@ void GXSetSourceVtxDesc(GXAttr attr, GXAttrType type) {
 }
 
 void GXSetVtxDescv(GXVtxDescList* list) {
+  if (sAppliedVtxDesc.holds(list)) {
+    if (aurora::gx::fifo::in_display_list() || !vcd_shadow_matches()) {
+      __gx->dirtyState |= 8;
+    }
+    return;
+  }
+
+  const GXVtxDescList* const applied = list;
   const u32 oldVcdLo = __gx->vcdLo;
   const u32 oldVcdHi = __gx->vcdHi;
   const u8 oldHasNrms = __gx->hasNrms;
@@ -232,6 +324,7 @@ void GXSetVtxDescv(GXVtxDescList* list) {
   } else {
     SET_REG_FIELD(0, __gx->vcdLo, 2, 11, 0);
   }
+  sAppliedVtxDesc.remember(applied);
   if (aurora::gx::fifo::in_display_list() || __gx->vcdLo != oldVcdLo || __gx->vcdHi != oldVcdHi ||
       __gx->hasNrms != oldHasNrms || __gx->hasBiNrms != oldHasBiNrms ||
       __gx->nrmType != oldNrmType || !vcd_shadow_matches()) {
@@ -280,6 +373,15 @@ void GXSetVtxAttrFmtv(GXVtxFmt vtxfmt, const GXVtxAttrFmtList* list) {
   CHECK(vtxfmt >= GX_VTXFMT0 && vtxfmt < GX_MAX_VTXFMT, "invalid vtxfmt {}", underlying(vtxfmt));
   CHECK(list != nullptr, "null vtx attr fmt list");
 
+  if (sAppliedVtxFmt[vtxfmt].holds(vtxfmt, list)) {
+    if (aurora::gx::fifo::in_display_list() || !vat_shadow_matches(vtxfmt)) {
+      __gx->dirtyState |= 0x10;
+      __gx->dirtyVAT |= static_cast<u8>(1 << vtxfmt);
+    }
+    return;
+  }
+
+  const GXVtxAttrFmtList* const applied = list;
   u32* va = &__gx->vatA[vtxfmt];
   u32* vb = &__gx->vatB[vtxfmt];
   u32* vc = &__gx->vatC[vtxfmt];
@@ -292,6 +394,7 @@ void GXSetVtxAttrFmtv(GXVtxFmt vtxfmt, const GXVtxAttrFmtList* list) {
     __gx->vatSpec[vtxfmt][list->attr] = vat_spec(list->cnt, list->type, list->frac);
     ++list;
   }
+  sAppliedVtxFmt[vtxfmt].remember(vtxfmt, applied);
 
   if (aurora::gx::fifo::in_display_list() || *va != oldVa || *vb != oldVb || *vc != oldVc ||
       !vat_shadow_matches(vtxfmt)) {

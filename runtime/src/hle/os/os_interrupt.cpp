@@ -50,23 +50,32 @@ inline void UpdateCurrentContextInterruptFlag(bool enabled)
 } // namespace
 
 // Minimal, host-side replacements for early OS interrupt/exception helpers.
+// Only the guest thread changes the flag (others just read it), so a plain load and store do: these
+// run thousands of times a frame, and an exchange is a locked read-modify-write each time.
+static inline bool SetInterruptsEnabled(bool enabled)
+{
+    const bool previous = g_interrupts_enabled.load(std::memory_order_relaxed);
+    if (previous != enabled) g_interrupts_enabled.store(enabled, std::memory_order_release);
+    return previous;
+}
+
 extern "C" int32_t OS__DisableInterrupts_801a65ac()
 {
-    const bool previous = g_interrupts_enabled.exchange(false);
+    const bool previous = SetInterruptsEnabled(false);
     UpdateCurrentContextInterruptFlag(false);
     return previous ? 1 : 0;
 }
 
 extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level)
 {
-    const bool prev = g_interrupts_enabled.exchange(level != 0);
+    const bool prev = SetInterruptsEnabled(level != 0);
     UpdateCurrentContextInterruptFlag(level != 0);
     return prev ? 1 : 0;
 }
 
 extern "C" int32_t OS__EnableInterrupts_801a65c0()
 {
-    const bool prev = g_interrupts_enabled.exchange(true);
+    const bool prev = SetInterruptsEnabled(true);
     UpdateCurrentContextInterruptFlag(true);
     return prev ? 1 : 0;
 }

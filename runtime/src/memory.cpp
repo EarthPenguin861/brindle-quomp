@@ -96,12 +96,51 @@ bool RangesOverlap(uint32_t firstStart, size_t firstLength,
            static_cast<uint64_t>(secondStart) < firstEnd;
 }
 
+// One byte per 4 KiB of guest address space, nonzero while a deferred read overlaps it. A pending
+// copy sends every read of its whole 1 MiB page down the slow path; this lets those that are
+// nowhere near the copy return without the lock and the search. Changed only under
+// DeferredReadMutex, together with the list.
+constexpr uint32_t kDeferredBlockShift = 12;
+constexpr uint32_t kDeferredBlocksPerPage = 1u << (MemoryInline::kPageShift - kDeferredBlockShift);
+std::atomic<uint8_t> g_deferredReadBlocks[1u << (32 - kDeferredBlockShift)]{};
+
+void MarkDeferredBlocks(uint32_t start, size_t length) {
+    const uint32_t last = static_cast<uint32_t>(
+        (static_cast<uint64_t>(start) + length - 1) >> kDeferredBlockShift);
+    for (uint32_t block = start >> kDeferredBlockShift; block <= last; ++block)
+        g_deferredReadBlocks[block].store(1, std::memory_order_release);
+}
+
+// False only when no pending read overlaps [addr, addr + length).
+bool MayHaveDeferredRead(uint32_t addr, size_t length) {
+    if (length == 0) return false;
+    const uint64_t end = static_cast<uint64_t>(addr) + length - 1;
+    if (end >= (uint64_t{1} << 32) || length > MemoryInline::kPageSize) return true;
+    const uint32_t last = static_cast<uint32_t>(end >> kDeferredBlockShift);
+    for (uint32_t block = addr >> kDeferredBlockShift; block <= last; ++block)
+        if (g_deferredReadBlocks[block].load(std::memory_order_acquire) != 0) return true;
+    return false;
+}
+
 void RefreshDeferredReadPage(uint32_t page) {
     const uint32_t pageStart = page << MemoryInline::kPageShift;
-    const auto& reads = DeferredReads();
-    const bool covered = std::any_of(reads.begin(), reads.end(), [pageStart](const DeferredRead& read) {
-        return RangesOverlap(pageStart, MemoryInline::kPageSize, read.start, read.length);
-    });
+    const uint32_t firstBlock = pageStart >> kDeferredBlockShift;
+    std::array<uint8_t, kDeferredBlocksPerPage> marks{};
+    bool covered = false;
+    for (const DeferredRead& read : DeferredReads()) {
+        if (!RangesOverlap(pageStart, MemoryInline::kPageSize, read.start, read.length)) continue;
+        covered = true;
+        const uint32_t first = std::max(read.start >> kDeferredBlockShift, firstBlock);
+        const uint32_t last = std::min(
+            static_cast<uint32_t>((static_cast<uint64_t>(read.start) + read.length - 1) >> kDeferredBlockShift),
+            firstBlock + kDeferredBlocksPerPage - 1);
+        for (uint32_t block = first; block <= last; ++block) marks[block - firstBlock] = 1;
+    }
+    // Only the blocks that changed: one that stays pending is never seen as clear.
+    for (uint32_t i = 0; i < kDeferredBlocksPerPage; ++i) {
+        auto& block = g_deferredReadBlocks[firstBlock + i];
+        if (block.load(std::memory_order_relaxed) != marks[i]) block.store(marks[i], std::memory_order_release);
+    }
     MemoryInline::g_fullReadablePageBias[page] =
         !covered ? MemoryInline::g_fullPageBias[page] : 0;
     MemoryInline::g_deferredReadCoveredPages[page] = covered ? 1 : 0;
@@ -161,6 +200,7 @@ uint64_t Memory::RegisterDeferredRead(uint32_t addr, size_t length,
     uint64_t token = NextDeferredReadToken()++;
     if (token == 0) token = NextDeferredReadToken()++;
     DeferredReads().push_back({token, addr, length, callback, user});
+    MarkDeferredBlocks(addr, length);
     const uint32_t firstPage = addr >> MemoryInline::kPageShift;
     const uint32_t lastPage = static_cast<uint32_t>(
         (static_cast<uint64_t>(addr) + length - 1) >> MemoryInline::kPageShift);
@@ -194,6 +234,7 @@ void Memory::ClearDeferredReads() {
 }
 
 bool MemoryInline::ResolveDeferredReads(uint32_t addr, size_t length) {
+    if (!MayHaveDeferredRead(addr, length)) [[likely]] return true;
     std::vector<DeferredRead> matches;
     std::vector<uint32_t> affectedPages;
     {
