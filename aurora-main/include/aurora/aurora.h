@@ -178,6 +178,8 @@ typedef struct AuroraEncodeStats {
   // Render passes: recorded, joined to the one before, and kept apart by a draw over a pending copy, by a
   // draw reading one, and for other reasons.
   uint64_t passes[5];
+  // Now, not summed: the bytes of the game's own textures the GPU holds.
+  uint64_t textureBytes;
 } AuroraEncodeStats;
 void aurora_take_encode_stats(AuroraEncodeStats* stats);
 // Absolute schedule for the next sealed frame, on steady_clock: baseNanos anchors the group and

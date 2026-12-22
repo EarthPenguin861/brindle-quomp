@@ -1260,8 +1260,9 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
                     "GPU done %.2f ms after submit\n", encode.sealNanos / 1e6 / n, encode.encodeNanos / 1e6 / n,
                     encode.presentNanos / 1e6 / n, encode.joinNanos / 1e6 / n, encode.gpuLagNanos / 1e6 / n);
             RT_LOGF(RT_TAG_VI, "render passes: %.1f a frame, %.1f joined; kept apart by a draw over a pending copy "
-                    "%.1f, by one reading it %.1f, otherwise %.1f\n", encode.passes[0] / n, encode.passes[1] / n,
-                    encode.passes[2] / n, encode.passes[3] / n, encode.passes[4] / n);
+                    "%.1f, by one reading it %.1f, otherwise %.1f; %.1f MiB of game textures\n",
+                    encode.passes[0] / n, encode.passes[1] / n, encode.passes[2] / n, encode.passes[3] / n,
+                    encode.passes[4] / n, encode.textureBytes / 1048576.0);
 #endif
             if (FrameSkip::Enabled()) {
                 const FrameSkip::Stats fs = FrameSkip::TakeStats();

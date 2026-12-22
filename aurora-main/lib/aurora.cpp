@@ -2385,6 +2385,7 @@ void aurora_take_encode_stats(AuroraEncodeStats* stats) {
   stats->joinNanos = aurora::g_statJoinNanos.exchange(0, std::memory_order_relaxed);
   stats->gpuLagNanos = aurora::g_statGpuLagNanos.exchange(0, std::memory_order_relaxed);
   aurora::gfx::take_pass_stats(stats->passes);
+  stats->textureBytes = aurora::gfx::g_staticTextureBytes.load(std::memory_order_relaxed);
 #endif
 }
 void aurora_set_present_schedule(uint64_t baseNanos, uint64_t intervalNanos) {

@@ -14,6 +14,9 @@
 #include "gx_fmt.hpp"
 
 #include <absl/container/flat_hash_map.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <absl/container/flat_hash_set.h>
 #include <tracy/Tracy.hpp>
 
@@ -1372,7 +1375,52 @@ constexpr size_t kTextureObjectCacheSoftLimit = 1024;
 constexpr size_t kTlutObjectCacheSoftLimit = 512;
 constexpr size_t kTexObjSourceKeySoftLimit = 2048;
 
+// NSMBW: every tier above holds a texture until its entry is overwritten or a count is reached, and the
+// counts say nothing about size: each course load left its 4 MiB of tile sheets behind, until tvOS closed
+// the app after three and a half hours. A tier restamps an entry whenever it is used at a new revision, so
+// an entry this far behind belongs to a scene that is gone. Dropping one that does come back costs a new
+// upload, or nothing while the content cache still has it. About 15 s at six revisions a frame.
+constexpr u64 kStaleTextureRevisions = 4096;
+constexpr u64 kStaleTextureSweepPeriod = 1024;
+
+static void drop_stale_textures() noexcept {
+  const u64 revision = s_staticTextureCacheValidationRevision;
+  if (revision % kStaleTextureSweepPeriod != 0 || revision <= kStaleTextureRevisions) {
+    return;
+  }
+  const u64 oldest = revision - kStaleTextureRevisions;
+  for (auto& entry : s_textureResolveIdentityCache) {
+    if (entry.valid && entry.validationRevision < oldest) {
+      entry.valid = false;
+      entry.binding.reset();
+    }
+  }
+  for (auto& entry : s_staticSourceFrontCache) {
+    if (entry.valid && entry.validationRevision < oldest) {
+      entry.valid = false;
+      entry.handle.reset();
+    }
+  }
+  std::vector<std::pair<u32, u32>> retired;
+  for (const auto& [texObjId, entry] : s_textureObjectCaches) {
+    if (entry.validationRevision < oldest) {
+      retired.emplace_back(texObjId, entry.tlutObjId);
+    }
+  }
+  for (const auto& [texObjId, tlutObjId] : retired) {
+    clear_texture_dependency(texObjId, tlutObjId);
+    s_textureObjectCaches.erase(texObjId);
+  }
+  absl::erase_if(s_staticTextureSourceCache,
+                 [oldest](const auto& item) { return item.second.validationRevision < oldest; });
+  absl::erase_if(s_staticPaletteTextureSourceCache,
+                 [oldest](const auto& item) { return item.second.validationRevision < oldest; });
+}
+
 static void prune_idle_texture_caches() noexcept {
+#if defined(__APPLE__) && TARGET_OS_TV
+  drop_stale_textures();
+#endif
   const u64 revision = s_staticTextureCacheValidationRevision;
   // An idle entry stays idle, so there is nothing to gain from sweeping on every bump (six a frame).
   if (revision % (kTextureCacheIdleRevisions / 2) != 0) {

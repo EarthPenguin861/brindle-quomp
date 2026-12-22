@@ -79,6 +79,14 @@ uint64_t calc_texture_size(wgpu::TextureFormat format, u32 width, u32 height, u3
 
 std::vector<DeferredTextureWrite> g_deferredTextureWrites;
 
+std::atomic<uint64_t> g_staticTextureBytes{0};
+
+TextureRef::~TextureRef() {
+  if (countedBytes != 0) {
+    g_staticTextureBytes.fetch_sub(countedBytes, std::memory_order_relaxed);
+  }
+}
+
 void TextureRef::materialize() noexcept {
   if (!lazy) {
     return;
@@ -125,6 +133,8 @@ TextureHandle new_static_texture_2d(uint32_t width, uint32_t height, uint32_t mi
                                              wgpu::Extent3D{.width = width, .height = height, .depthOrArrayLayers = 1},
                                              to_wgpu(format), mips, format);
   handle->lazy = std::make_unique<std::string>(label != nullptr ? label : "");
+  handle->countedBytes = calc_texture_size(handle->format, width, height, mips);
+  g_staticTextureBytes.fetch_add(handle->countedBytes, std::memory_order_relaxed);
   auto& ref = *handle;
 
   ConvertedTexture converted;

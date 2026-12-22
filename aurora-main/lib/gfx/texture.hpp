@@ -55,6 +55,7 @@ TextureFormatInfo format_info(wgpu::TextureFormat format) noexcept;
 uint64_t calc_texture_size(wgpu::TextureFormat format, uint32_t width, uint32_t height, uint32_t mips) noexcept;
 
 constexpr u32 InvalidTextureFormat = -1;
+extern std::atomic<uint64_t> g_staticTextureBytes;
 struct TextureRef {
   wgpu::Texture texture;
   wgpu::TextureView sampleTextureView;
@@ -77,6 +78,9 @@ struct TextureRef {
   // Never reused, unlike the object's address: what the texture bind group cache keys on, as its
   // groups outlive the handles they were made from (gx.cpp, resolve_texture_bind_group).
   const uint64_t serial = next_serial();
+  // Bytes this texture adds to g_staticTextureBytes (new_static_texture_2d), for the log.
+  uint64_t countedBytes = 0;
+  ~TextureRef();
   static uint64_t next_serial() noexcept {
     static std::atomic<uint64_t> counter{0};
     return counter.fetch_add(1, std::memory_order_relaxed) + 1;
