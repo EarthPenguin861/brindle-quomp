@@ -22,10 +22,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 
 #include <absl/container/flat_hash_map.h>
 #include <magic_enum.hpp>
@@ -1398,7 +1400,9 @@ static std::atomic<uint64_t> g_statPasses{0}, g_statJoined{0}, g_statJoinOverlap
 // pass is joined to the one before it when nothing can tell: none of its draws reaches a rectangle still
 // to be copied, reads a texture still to be written, or needs a rectangle still to be cleared. The joined
 // draws run in the first pass, the copies follow it in order, and the clears that came with them (each the
-// first command of the pass after its copy) wait for the next pass that is not joined.
+// first command of the pass after its copy) wait for the next pass that is not joined. Copies may take the
+// same pixels again (the depth blur copies the picture, a part of it and its depth in a row): only what
+// is drawn or cleared between them keeps them apart.
 static bool join_rects_touch(const ClipRect& a, const ClipRect& b) noexcept {
   // Slots next to each other share a pixel column at fractional render scales.
   const int32_t width = std::min(a.x + a.width, b.x + b.width) - std::max(a.x, b.x);
@@ -1412,7 +1416,8 @@ static bool join_is_clear(const Command& command) noexcept {
 
 enum class JoinResult { Joined, Overlap, Sampled, Other };
 
-static JoinResult can_join_pass(const std::vector<RenderPass>& passes, size_t head, size_t index) noexcept {
+static JoinResult can_join_pass(const std::vector<RenderPass>& passes, size_t head, size_t index,
+                                const CommandList& clears) noexcept {
   const auto& first = passes[head];
   const auto& pass = passes[index];
   // The last pass is the picture itself: its load, store and depth snapshot stay as they are.
@@ -1434,10 +1439,24 @@ static JoinResult can_join_pass(const std::vector<RenderPass>& passes, size_t he
     }
     return false;
   };
-  if (touchesPending(pass.resolveRect)) {
+  const ClipRect full{0, 0, static_cast<int32_t>(pass.targetSize.width), static_cast<int32_t>(pass.targetSize.height)};
+  // NSMBW_JOIN_COPIES=0: copies of the same pixels stay apart (to compare).
+  static const bool joinCopies = [] {
+    const char* value = std::getenv("NSMBW_JOIN_COPIES");
+    return value == nullptr || value[0] != '0';
+  }();
+  if (!joinCopies && touchesPending(pass.resolveRect)) {
     return JoinResult::Overlap;
   }
-  const ClipRect full{0, 0, static_cast<int32_t>(pass.targetSize.width), static_cast<int32_t>(pass.targetSize.height)};
+  // Its copy must not need a clear that is held back, of an earlier pass or its own.
+  const auto clearsCopied = [&](const Command& command) {
+    const auto& clear = command.data.draw.clear;
+    return join_is_clear(command) && join_rects_touch(pass.resolveRect, clear.useScissor ? clear.scissor : full);
+  };
+  if (std::any_of(clears.begin(), clears.end(), clearsCopied) ||
+      (!pass.commands.empty() && clearsCopied(pass.commands[0]))) {
+    return JoinResult::Overlap;
+  }
   ClipRect viewport = full, scissor = full;
   for (size_t c = !pass.commands.empty() && join_is_clear(pass.commands[0]) ? 1 : 0; c < pass.commands.size(); ++c) {
     const auto& command = pass.commands[c];
@@ -1485,10 +1504,13 @@ static void join_render_passes(std::vector<RenderPass>& passes) {
   size_t head = None;
   CommandList clears;
   uint32_t joined = 0;
+#if defined(__APPLE__)
+  std::string kept;
+#endif
   for (size_t i = 0; i < passes.size(); ++i) {
     auto& pass = passes[i];
     if (head != None) {
-      const auto result = can_join_pass(passes, head, i);
+      const auto result = can_join_pass(passes, head, i, clears);
       if (result == JoinResult::Joined) {
         auto from = pass.commands.begin();
         if (from != pass.commands.end() && join_is_clear(*from)) {
@@ -1505,11 +1527,33 @@ static void join_render_passes(std::vector<RenderPass>& passes) {
       (result == JoinResult::Overlap ? g_statJoinOverlap : result == JoinResult::Sampled ? g_statJoinSampled
                                                                                         : g_statJoinOther)
           .fetch_add(1, std::memory_order_relaxed);
+#if defined(__APPLE__)
+      if (static const bool log = std::getenv("NSMBW_LOG_JOIN") != nullptr; log) {
+        const auto draws = std::count_if(pass.commands.begin(), pass.commands.end(),
+                                         [](const Command& command) { return command.type == CommandType::Draw; });
+        char item[96];
+        std::snprintf(item, sizeof(item), " %c%zu:%td>%d,%d %dx%d",
+                      result == JoinResult::Overlap ? 'o' : result == JoinResult::Sampled ? 's' : 'x', i, draws,
+                      pass.resolveRect.x, pass.resolveRect.y, pass.resolveRect.width, pass.resolveRect.height);
+        kept += item;
+      }
+#endif
       pass.commands.insert(pass.commands.begin(), clears.begin(), clears.end());
       clears.clear();
     }
     head = pass.resolveTarget && i + 1 < passes.size() ? i : None;
   }
+#if defined(__APPLE__)
+  // NSMBW_LOG_JOIN: the passes left and why (o: over a pending copy, s: reads one, x: other), with their
+  // draws and copy, whenever that changes.
+  if (static const bool log = std::getenv("NSMBW_LOG_JOIN") != nullptr; log) {
+    static std::string previous;
+    if (kept != previous) {
+      std::fprintf(stderr, "[join]%s\n", kept.c_str());
+      previous = kept;
+    }
+  }
+#endif
   g_statPasses.fetch_add(passes.size(), std::memory_order_relaxed);
   g_statJoined.fetch_add(joined, std::memory_order_relaxed);
 }
