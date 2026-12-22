@@ -21,9 +21,9 @@ extern "C" void func_8008AC60(CpuContext* ctx);
 EfbSlot g_efbSlot;
 
 namespace {
-constexpr int kSlotSize = 32, kSlots = 640 / kSlotSize, kCoinSlots = 2, kEfbHeight = 528;
+constexpr int kEfbSlotSize = 32, kEfbSlots = 640 / kEfbSlotSize, kEfbCoinSlots = 2, kEfbLines = 528;
 
-bool Enabled() {
+bool EfbSlotsEnabled() {
     static const bool on = [] {
         const char* value = std::getenv("NSMBW_EFB_SLOTS");
         return !DetClock::Enabled() && (value == nullptr || value[0] != '0');
@@ -32,7 +32,7 @@ bool Enabled() {
 }
 
 // The next of the slots [first, first + count) this frame; they come round again when all are used.
-int NextSlot(int (&state)[2], int first, int count) {
+int NextEfbSlot(int (&state)[2], int first, int count) {
     if (state[0] != g_gxFrameCount) {
         state[0] = g_gxFrameCount;
         state[1] = 0;
@@ -44,13 +44,13 @@ int NextSlot(int (&state)[2], int first, int count) {
 void EfbSlots::BeginTile() {
     // drawBg2_setupAnimePanel has just made this the viewport: 32x32 below the picture.
     const int from = static_cast<int>(g_viewportState[1]);
-    const int row = from + kSlotSize;
-    if (!Enabled() || g_viewportState[0] != 0.f || g_viewportState[2] != 32.f || g_viewportState[3] != 32.f ||
-        row + kSlotSize > kEfbHeight) {
+    const int row = from + kEfbSlotSize;
+    if (!EfbSlotsEnabled() || g_viewportState[0] != 0.f || g_viewportState[2] != 32.f || g_viewportState[3] != 32.f ||
+        row + kEfbSlotSize > kEfbLines) {
         return;
     }
     static int s_tiles[2] = {-1, 0};
-    g_efbSlot = {true, from, NextSlot(s_tiles, kCoinSlots, kSlots - kCoinSlots) * kSlotSize, row};
+    g_efbSlot = {true, from, NextEfbSlot(s_tiles, kEfbCoinSlots, kEfbSlots - kEfbCoinSlots) * kEfbSlotSize, row};
     GXSetViewport(static_cast<float>(g_efbSlot.left), static_cast<float>(row), 32.f, 32.f, g_viewportState[4],
                   g_viewportState[5]);
     GXSetScissor(static_cast<uint32_t>(g_efbSlot.left), static_cast<uint32_t>(row), 32, 32);
@@ -60,9 +60,9 @@ void EfbSlots::End() { g_efbSlot.active = false; }
 
 extern "C" void CaptureCoinDrawOpa_8008ac60(CpuContext* ctx) {
     static int s_coins[2] = {-1, 0};
-    const int slot = Enabled() ? NextSlot(s_coins, 0, kCoinSlots) : 0;
+    const int slot = EfbSlotsEnabled() ? NextEfbSlot(s_coins, 0, kEfbCoinSlots) : 0;
     if (slot != 0) {
-        g_efbSlot = {true, 488, slot * kSlotSize, 488};
+        g_efbSlot = {true, 488, slot * kEfbSlotSize, 488};
     }
     func_8008AC60(ctx);
     EfbSlots::End();
