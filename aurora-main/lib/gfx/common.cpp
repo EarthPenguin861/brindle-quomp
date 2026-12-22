@@ -650,6 +650,16 @@ void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool cl
   prevPass.resolveLinearSampling = samplingPlan.usesLinearSampling;
   prevPass.snapshotColorResolveSource =
       !gx::is_depth_format(resolveFormat) && (clearColor || clearAlpha || clearDepth);
+#if defined(__APPLE__) && TARGET_OS_TV
+  // The snapshot holds what the EFB itself still holds when the copy is encoded, as the clear is drawn by a
+  // later pass. For a copy that samples it is the whole EFB: 76 MB a frame for NSMBW's twenty 32x32 light
+  // textures. NSMBW_COPY_SNAPSHOT=1 takes it anyway.
+  static const bool snapshots = [] {
+    const char* value = std::getenv("NSMBW_COPY_SNAPSHOT");
+    return value != nullptr && value[0] == '1';
+  }();
+  prevPass.snapshotColorResolveSource = prevPass.snapshotColorResolveSource && snapshots;
+#endif
   Vec4<float> uniformSourceRect = sourceRect;
   float srcW = static_cast<float>(prevPass.targetSize.width);
   float srcH = static_cast<float>(prevPass.targetSize.height);
@@ -1515,11 +1525,32 @@ void take_pass_stats(uint64_t (&out)[5]) noexcept {
 
 static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame,
                         bool finalize, DebugFrameData& debugFrame, const depth_peek::FrameMapping& depthMapping,
-                        bool frameComplete) {
+                        bool frameComplete, bool efbDone = false) {
   ZoneScoped;
   // Palette conversions, MSAA resolves and EFB copies depend on sealed frame state, not on the
   // interpolation weight, so encode them on the native render and let replay slots sample them.
   const bool encodeTextureBakes = interpolatedFrame < 0;
+  // efbDone: nothing reads the EFB after this frame's last copy, and the next frame clears it. The last
+  // pass is then usually only that copy's own clear, a load and store of the whole EFB for nothing, and
+  // the depth the pass before it leaves is not needed either.
+  bool lastPassDropped = false;
+  if (efbDone && finalize && renderPasses.size() > 1 && !depth_peek::frame_snapshot_due()) {
+    auto& last = renderPasses.back();
+    lastPassDropped = !last.clearColor && !last.clearDepth && last.paletteConvs.empty() &&
+                      std::all_of(last.commands.begin(), last.commands.end(), [](const Command& command) {
+                        return command.type != CommandType::Draw || command.data.draw.type == ShaderType::Clear;
+                      });
+    last.joined = lastPassDropped;
+  }
+  // The last pass that draws at all.
+  size_t lastDrawn = renderPasses.size() - 1;
+  while (lastPassDropped && lastDrawn > 0 && renderPasses[lastDrawn].joined) {
+    --lastDrawn;
+  }
+  // Its depth must be kept for a depth copy after it.
+  const bool depthCopied = std::any_of(
+      renderPasses.begin() + static_cast<ptrdiff_t>(std::min(lastDrawn, renderPasses.size())), renderPasses.end(),
+      [](const RenderPass& pass) { return pass.resolveTarget && gx::is_depth_format(pass.resolveFormat); });
   for (u32 i = 0; i < renderPasses.size(); ++i) {
     const auto& passInfo = renderPasses[i];
     if (encodeTextureBakes) {
@@ -1558,7 +1589,11 @@ static void render_impl(std::vector<RenderPass>& renderPasses, wgpu::CommandEnco
     const wgpu::RenderPassDepthStencilAttachment depthStencilAttachment{
         .view = passInfo.depthView,
         .depthLoadOp = passInfo.clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load,
-        .depthStoreOp = finalPass && !snapshotDepth ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store,
+        .depthStoreOp = (finalPass && !snapshotDepth) ||
+                                (lastPassDropped && i == lastDrawn && !depthCopied &&
+                                 passInfo.depthView.Get() == renderPasses.back().depthView.Get())
+                            ? wgpu::StoreOp::Discard
+                            : wgpu::StoreOp::Store,
         .depthClearValue = passInfo.clearDepthValue,
     };
     const wgpu::RenderPassDescriptor renderPassDescriptor{
@@ -1705,7 +1740,8 @@ void seal_frame(SealedFrame& out) noexcept {
   g_currentRenderPass = UINT32_MAX;
 }
 
-void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame, bool finalize) {
+void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, int32_t interpolatedFrame, bool finalize,
+            bool efbDone) {
 #if defined(__APPLE__) && TARGET_OS_TV
   // NSMBW_JOIN_PASSES=0 encodes every pass as recorded. Not with interpolated slots, which replay them.
   static const bool join = [] {
@@ -1716,7 +1752,7 @@ void render(SealedFrame& frame, wgpu::CommandEncoder& cmd, int32_t interpolatedF
     join_render_passes(frame.data().passes);
   }
 #endif
-  render_impl(frame.data().passes, cmd, interpolatedFrame, finalize, frame.data().debug, frame.data().depthMapping, true);
+  render_impl(frame.data().passes, cmd, interpolatedFrame, finalize, frame.data().debug, frame.data().depthMapping, true, efbDone);
 }
 
 void render(wgpu::CommandEncoder& cmd, int32_t interpolatedFrame, bool finalize) {

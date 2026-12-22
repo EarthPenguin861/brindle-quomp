@@ -1724,7 +1724,12 @@ std::vector<PresentationJob> encode_sealed_frame(gfx::SealedFrame& sealedFrame, 
 
   // A demanded CPU-visible EFB readback submits a prefix of the frame, so replaying the resumed
   // stream would mutate an already-rendered EFB. Render once, then duplicate into the slots.
-  gfx::render(sealedFrame, encoder, -1, true);
+#if defined(SDL_PLATFORM_TVOS)
+  const bool efbDone = ctx.presentSource.texture.Get() != webgpu::present_source().texture.Get();
+#else
+  constexpr bool efbDone = false;
+#endif
+  gfx::render(sealedFrame, encoder, -1, true, efbDone);
   // The copy targets now hold this frame's resolves, so queue their readbacks on the same encoder;
   // completion is harvested in gfx::after_submit, never waited on here.
   gfx::efb_ram::encode_async_downloads(encoder);
