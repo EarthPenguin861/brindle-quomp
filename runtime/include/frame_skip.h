@@ -10,8 +10,8 @@
 // DrawThisFrame() is cheap, thread-safe, and stable for the whole frame (decided in BeginFrame).
 // Always true when the mode is Off, so the game behaves as before.
 //
-// Host side (task 21): decides from a 60 Hz real-time clock how far logic is behind (Behind()), makes
-// retrace waits return immediately while behind, and skips encoding/present on skipped frames.
+// Host side (task 21): decides from when each frame should have started how late it is, lets a late one
+// start without waiting for another retrace, and skips encoding/present on skipped frames.
 namespace FrameSkip {
 
 enum class Mode : int { Off = 0, Auto = 1 };
@@ -31,7 +31,11 @@ bool DrawThisFrame() noexcept;
 // drew it. Makes it a drawn frame so the host presents the picture instead of dropping it.
 void ForceDraw() noexcept;
 
-// Host: logic is at least one frame behind the 60 Hz clock (Auto only). Retrace waits return at once.
+// The main loop is about to sleep until the next retrace (EGG::AsyncDisplay::beginFrame). True when this
+// frame should have started already: it then starts at once. WaitedForRetrace() after a sleep it did take.
+bool LateForRetrace() noexcept;
+void WaitedForRetrace() noexcept;
+// Host: this frame started late, or the one before was not drawn (Auto only). VIWaitForRetrace returns at once.
 bool Behind() noexcept;
 // Host: the frame being finished was a skipped one (its GPU submit and present are dropped).
 bool SkippedThisFrame() noexcept;

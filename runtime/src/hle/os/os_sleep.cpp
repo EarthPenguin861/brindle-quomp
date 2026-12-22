@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "det_clock.h"
+#include "frame_skip.h"
 #include "abi_bridge.h"
 #include "memory.h"
 #include "hle_stubs.h"
@@ -421,6 +422,18 @@ extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx)
         RT_LOG(RT_TAG_OS) << "OSSleepThread: null queue pointer!" << std::endl;
         return;
     }
+
+    // Frame skip: the main loop's wait for the next retrace, in EGG::AsyncDisplay::beginFrame.
+    const bool frameWait = cpu->lr == 0x802BB6A4u && !DetClock::Enabled();
+    if (frameWait && FrameSkip::LateForRetrace()) {
+        return;
+    }
+    struct NoteWait {
+        bool on;
+        ~NoteWait() {
+            if (on) FrameSkip::WaitedForRetrace();
+        }
+    } noteWait{frameWait};
 
     const int32_t irqState = OS__DisableInterrupts_801a65ac();
     

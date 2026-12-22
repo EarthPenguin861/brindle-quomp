@@ -13,24 +13,34 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr double kFrameUs = 1000000.0 / 60.0;
+// The game starts each logic frame at a retrace, and sleeps until the next one even when that one has just
+// gone by: a frame of 1.1 retraces costs two. So a frame that is late starts at once instead (LateForRetrace),
+// which makes the lost time up over the next ones, and one drawn frame is left out when starting too late.
+// Lateness is measured from when each frame should have started, and is gone once the game waits again.
+constexpr int64_t kFrameNs = 1000000000 / 60;
 constexpr int kMaxConsecutiveSkips = 1;  // smoother: the picture updates at least every 2nd logic frame
-constexpr double kSkipThresholdFrames = 1.0;
-constexpr double kRebaseBehindFrames = 12.0;  // a hitch (load, pause) is not caught up on
-constexpr double kRebaseAheadFrames = 2.0;
+constexpr double kSkipLag = 0.5;         // frames late at its start: this one is not drawn
+constexpr int64_t kMaxDebtNs = 2 * kFrameNs;
+// The game's other threads (loading, sound) run while the main loop sleeps. After this many late starts in
+// a row any lateness leaves a drawn frame out, which soon gets the loop to a sleep without losing time ...
+constexpr int kLateStartsBeforeCatchUp = 4;
+constexpr int kMaxLateStarts = 24;  // ... and in the end it sleeps regardless.
+constexpr double kStaleLag = 12.0;       // the main loop was not waiting there (a load, a pause)
 
 std::atomic<int> g_mode{-1};  // -1: not resolved yet
 
-std::atomic<int64_t> g_baseNs{0};  // steady-clock ns of logic frame 0; 0 = unset
-std::atomic<uint64_t> g_frames{0}; // logic frames since the base
+std::atomic<int64_t> g_nextNs{0};  // steady-clock ns at which the logic frame after this one should start; 0 = unset
+std::atomic<int> g_lateStarts{0};  // in a row
 std::atomic<bool> g_draw{true};
 std::atomic<int> g_consecutiveSkips{0};
 
 std::atomic<uint32_t> g_logic{0}, g_drawn{0}, g_skipped{0}, g_presented{0}, g_maxBehind{0};
 
+#ifndef NSMBW_FRAME_SKIP_TEST_CLOCK
 int64_t NowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
 }
+#endif
 
 Mode Resolve() {
     bool on = MKW_HOST_TVOS != 0;
@@ -43,14 +53,13 @@ Mode Resolve() {
     return on ? Mode::Auto : Mode::Off;
 }
 
-// Frames the logic is behind the 60 Hz clock (negative: ahead).
+// How late the current logic frame started, in frames.
 double LagFrames(int64_t nowNs) {
-    const int64_t base = g_baseNs.load(std::memory_order_relaxed);
-    if (base == 0) {
+    const int64_t next = g_nextNs.load(std::memory_order_relaxed);
+    if (next == 0) {
         return 0.0;
     }
-    const double elapsedUs = static_cast<double>(nowNs - base) / 1000.0;
-    return elapsedUs / kFrameUs - static_cast<double>(g_frames.load(std::memory_order_relaxed));
+    return std::max(0.0, static_cast<double>(nowNs - (next - kFrameNs)) / static_cast<double>(kFrameNs));
 }
 
 } // namespace
@@ -66,7 +75,8 @@ Mode GetMode() noexcept {
 
 void SetMode(Mode mode) noexcept {
     g_mode.store(static_cast<int>(mode), std::memory_order_relaxed);
-    g_baseNs.store(0, std::memory_order_relaxed);  // restart the clock on the next frame
+    g_nextNs.store(0, std::memory_order_relaxed);  // set again by the next wait
+    g_lateStarts.store(0, std::memory_order_relaxed);
     g_consecutiveSkips.store(0, std::memory_order_relaxed);
     g_draw.store(true, std::memory_order_relaxed);
     RuntimeConfigFile::SetFrameSkip(mode == Mode::Auto);
@@ -79,25 +89,18 @@ void BeginFrame() noexcept {
         g_drawn.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    const int64_t now = NowNs();
-    if (g_baseNs.load(std::memory_order_relaxed) == 0) {
-        g_baseNs.store(now, std::memory_order_relaxed);
-        g_frames.store(0, std::memory_order_relaxed);
-    }
-    double lag = LagFrames(now);
-    if (lag > kRebaseBehindFrames || lag < -kRebaseAheadFrames) {
-        // Far behind (a load, a pause) or far ahead (the game idled): restart the clock here.
-        g_baseNs.store(now, std::memory_order_relaxed);
-        g_frames.store(0, std::memory_order_relaxed);
+    double lag = LagFrames(NowNs());
+    if (lag > kStaleLag) {
+        g_nextNs.store(0, std::memory_order_relaxed);
         lag = 0.0;
     }
-    g_frames.fetch_add(1, std::memory_order_relaxed);
     const uint32_t behind = lag > 0.0 ? static_cast<uint32_t>(lag) : 0u;
     uint32_t seen = g_maxBehind.load(std::memory_order_relaxed);
     while (behind > seen && !g_maxBehind.compare_exchange_weak(seen, behind, std::memory_order_relaxed)) {
     }
     int skips = g_consecutiveSkips.load(std::memory_order_relaxed);
-    const bool skip = lag >= kSkipThresholdFrames && skips < kMaxConsecutiveSkips;
+    const double limit = g_lateStarts.load(std::memory_order_relaxed) >= kLateStartsBeforeCatchUp ? 0.0 : kSkipLag;
+    const bool skip = lag > limit && skips < kMaxConsecutiveSkips;
     g_consecutiveSkips.store(skip ? skips + 1 : 0, std::memory_order_relaxed);
     g_draw.store(!skip, std::memory_order_relaxed);
     (skip ? g_skipped : g_drawn).fetch_add(1, std::memory_order_relaxed);
@@ -116,8 +119,34 @@ void ForceDraw() noexcept {
     g_drawn.fetch_add(1, std::memory_order_relaxed);
 }
 
+bool LateForRetrace() noexcept {
+    if (!Enabled()) {
+        return false;
+    }
+    const int64_t next = g_nextNs.load(std::memory_order_relaxed);
+    const int64_t now = NowNs();
+    const int starts = g_lateStarts.load(std::memory_order_relaxed);
+    if (next == 0 || now < next || static_cast<double>(now - next) > kStaleLag * kFrameNs || starts >= kMaxLateStarts) {
+        return false;
+    }
+    g_lateStarts.store(starts + 1, std::memory_order_relaxed);
+    // This frame's own start is due at `next`; what is owed beyond the limit is let go.
+    g_nextNs.store(std::max(next + kFrameNs, now - kMaxDebtNs + kFrameNs), std::memory_order_relaxed);
+    return true;
+}
+
+void WaitedForRetrace() noexcept {
+    g_lateStarts.store(0, std::memory_order_relaxed);
+    g_nextNs.store(NowNs() + kFrameNs, std::memory_order_relaxed);
+}
+
 bool Behind() noexcept {
-    return Enabled() && LagFrames(NowNs()) >= kSkipThresholdFrames;
+    if (!Enabled()) {
+        return false;
+    }
+    const double lag = LagFrames(NowNs());
+    return g_lateStarts.load(std::memory_order_relaxed) > 0 || !g_draw.load(std::memory_order_relaxed) ||
+           (lag >= 1.0 && lag <= kStaleLag);
 }
 
 bool SkippedThisFrame() noexcept {
