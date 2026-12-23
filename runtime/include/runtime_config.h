@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 #include <toml.hpp>
+#include "platform/apple_target.h"
 #include "platform/host_platform.h"
 #include "runtime_product.h"
 #ifdef _WIN32
@@ -134,6 +135,14 @@ struct RuntimeUserConfig {
 };
 
 namespace RuntimeConfigFile {
+// The picture effects that are off: 0x10 depth blur, 0x100 shadows. The Apple TV has a key of its own,
+// because every config there already holds the old key's 0x0 and would keep the depth blur on.
+#if MKW_HOST_TVOS
+inline constexpr const char* kEffectsOffKey = "tv_effects_off";
+#else
+inline constexpr const char* kEffectsOffKey = "disabled_post_processing_paths";
+#endif
+
 
 // Narrow path strings are UTF-8 everywhere in the runtime; string() and the
 // char path constructor would use the ANSI codepage on Windows, which drops
@@ -691,7 +700,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
-    if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
+    if (auto value = FindConfigUint(document, "video", kEffectsOffKey);
         value && (*value & ~0x110u) == 0) {  // 0x10 depth blur, 0x100 shadows (hle/gx)
         config.disabledPostProcessingPaths = *value;
     }
@@ -1114,7 +1123,7 @@ inline bool SetDisabledPostProcessingPaths(uint32_t value) {
     Mutable().disabledPostProcessingPaths = value;
     std::ostringstream formatted;
     formatted << "0x" << std::hex << std::uppercase << value;
-    return WriteSetting("video", "disabled_post_processing_paths", formatted.str());
+    return WriteSetting("video", kEffectsOffKey, formatted.str());
 }
 
 inline bool SetControllerButton(size_t index, std::string value) {
@@ -1460,7 +1469,7 @@ inline bool TextureDumps(bool fallback = false) {
 }
 
 inline uint32_t DisabledPostProcessingPaths(uint32_t fallback = 0) {
-    return Get().disabledPostProcessingPaths.value_or(fallback) & 0x10u;
+    return Get().disabledPostProcessingPaths.value_or(fallback) & 0x110u;  // depth blur, shadows
 }
 
 inline std::string GraphicsApi(std::string fallback = "auto") {

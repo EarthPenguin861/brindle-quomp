@@ -153,7 +153,12 @@ std::atomic<bool> g_batterySaver{RuntimeConfigFile::BatterySaver(false)};
 #if defined(__APPLE__)
 bool g_metalFxSpatialUpscaling = RuntimeConfigFile::MetalFxSpatialUpscaling(false);
 #endif
+#if MKW_HOST_TVOS
+// Depth Blur starts off on the Apple TV: it is about 10 ms of the A8's GPU time in the courses that use it.
+uint32_t g_disabledPostProcessingPaths = RuntimeConfigFile::DisabledPostProcessingPaths(0x10u);
+#else
 uint32_t g_disabledPostProcessingPaths = RuntimeConfigFile::DisabledPostProcessingPaths(0);
+#endif
 std::array<int32_t, PAD_MAX_CONTROLLERS> g_configuredControllerIndices = [] {
     std::array<int32_t, PAD_MAX_CONTROLLERS> indices{};
     indices.fill(std::numeric_limits<int32_t>::min());

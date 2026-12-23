@@ -1,4 +1,4 @@
-// Depth Blur off (Video settings; [video] disabled_post_processing_paths bit 0x10): the courses' depth
+// Depth Blur off (Video settings; [video] disabled_post_processing_paths, on tvOS tv_effects_off, bit 0x10): the courses' depth
 // of field and heat-haze / underwater shimmer, EGG::DrawPathDOF (dDOF_c), goes unseen. The desert,
 // beach, underwater, lava and Bowser areas use it (dCaptureMng_c picks it per area; the others never
 // enable it). Its internalDraw (0x802C3CB0, reached only through the draw path's vtable) runs in three
