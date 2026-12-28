@@ -2,6 +2,8 @@
 
 #include "platform/siri_remote.h"
 
+#include <array>
+
 namespace SiriRemote {
 
 // One decision per displayed frame, shared by the overlay and all KPAD reads.
@@ -117,6 +119,73 @@ private:
     }
     Key m_start, m_back;
     bool m_chord = false;
+};
+
+// What the settings menu reads from one controller. Sticks as SDL gives them: -1 up .. 1 down.
+struct MenuPad {
+    bool up = false, down = false, a = false;
+    float leftY = 0.0f, rightY = 0.0f;
+};
+
+// Row movement and A in the settings menu, one decision per displayed frame, open or not, so that what
+// is already held as it opens does nothing. Every source is watched for itself: one that stays pushed
+// (a thumb resting on the remote, a drifting stick) cannot shut out the others.
+class MenuNav {
+public:
+    static constexpr int kPads = 4;
+    struct Out {
+        int step = 0;  // -1 the row above, 1 the row below
+        bool click = false;
+    };
+
+    // `remote`: the Siri Remote's or keys' direction, 1 up, -1 down. A click there keeps it from moving.
+    Out Update(int remote, bool remoteClick, const std::array<MenuPad, kPads>& pads) {
+        Out out;
+        const auto move = [&](int source, int direction, bool ignore) {
+            if (direction != 0 && direction != m_held[source] && !ignore && out.step == 0) out.step = -direction;
+            m_held[source] = direction;
+        };
+        move(0, remote, remoteClick);
+        for (int i = 0; i < kPads; ++i) {
+            const MenuPad& pad = pads[i];
+            const int source = 1 + i * 3;
+            move(source, int(pad.up) - int(pad.down), false);
+            move(source + 1, Stick(pad.leftY, m_held[source + 1]), false);
+            move(source + 2, Stick(pad.rightY, m_held[source + 2]), false);
+            out.click |= pad.a && !m_a[i];
+            m_a[i] = pad.a;
+        }
+        return out;
+    }
+    // One bit for each source that points somewhere, for the log.
+    unsigned Held() const {
+        unsigned mask = 0;
+        for (int i = 0; i < kSources; ++i) mask |= unsigned(m_held[i] != 0) << i;
+        return mask;
+    }
+
+private:
+    static constexpr int kSources = 1 + kPads * 3;
+    // A stick moves past 0.6 and has to come back under 0.4, so it does not stutter at the edge.
+    static int Stick(float y, int held) {
+        const float up = held > 0 ? 0.4f : 0.6f, down = held < 0 ? 0.4f : 0.6f;
+        return y < -up ? 1 : y > down ? -1 : 0;
+    }
+    std::array<int, kSources> m_held{};
+    std::array<bool, kPads> m_a{};
+};
+
+// Menu + View on any controller: true once when both are down, then not again until both are let go.
+class ChordToggle {
+public:
+    bool Update(bool both, bool either) {
+        const bool toggle = both && !m_held;
+        m_held = both || (m_held && either);
+        return toggle;
+    }
+
+private:
+    bool m_held = false;
 };
 
 } // namespace SiriRemote

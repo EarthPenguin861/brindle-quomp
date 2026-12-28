@@ -2585,7 +2585,9 @@ static void DrawPhonePairing() {
 // Use the same input block as the desktop settings bar.
 static void DrawTvSettings() {
     static SiriRemote::Buttons buttons;
-    static bool moved = false;
+    static SiriRemote::MenuNav nav;
+    static SiriRemote::ChordToggle chord;
+    static_assert(SiriRemote::MenuNav::kPads == PAD_MAX_CONTROLLERS);
     static int row = 0;
     constexpr int rowCount = 10;
     SiriRemote::Sample r{};
@@ -2607,10 +2609,12 @@ static void DrawTvSettings() {
         r.touchX = static_cast<float>(vertical);
         r.touchY = static_cast<float>(horizontal);
     }
-    // Any controller: Menu + View opens and closes this, the D-pad or left stick moves, A selects, B closes.
+    // Any controller: Menu + View opens and closes this, the D-pad or a stick moves, A selects, B closes.
     // Read from SDL, as the game's own pad input is blocked while the settings are up.
-    static bool padChordHeld = false, padBackHeld = false;
+    static bool padBackHeld = false;
     bool padChord = false, padAnyChordKey = false, padBack = false;
+    std::array<SiriRemote::MenuPad, PAD_MAX_CONTROLLERS> pads{};
+    const int remote = r.touchX > 0.55f ? 1 : r.touchX < -0.55f ? -1 : 0;
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         const s32 index = PADGetIndexForPort(port);
         SDL_Gamepad* pad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
@@ -2621,23 +2625,28 @@ static void DrawTvSettings() {
         const bool start = held(SDL_GAMEPAD_BUTTON_START), back = held(SDL_GAMEPAD_BUTTON_BACK);
         padChord |= start && back;
         padAnyChordKey |= start || back;
-        if (!g_topBarVisible) {
-            continue;
-        }
-        padBack |= held(SDL_GAMEPAD_BUTTON_EAST);
-        r.click |= held(SDL_GAMEPAD_BUTTON_SOUTH);
-        const float stick = static_cast<float>(aurora::sdl::GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
-        const bool up = held(SDL_GAMEPAD_BUTTON_DPAD_UP) || stick < -0.6f;
-        const bool down = held(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || stick > 0.6f;
-        if (up != down) {
-            r.touching = true;
-            r.touchX = up ? 1.0f : -1.0f;
+        const auto axis = [pad](SDL_GamepadAxis a) {
+            return static_cast<float>(aurora::sdl::GetGamepadAxis(pad, a)) / 32767.0f;
+        };
+        pads[port] = {held(SDL_GAMEPAD_BUTTON_DPAD_UP), held(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+                      held(SDL_GAMEPAD_BUTTON_SOUTH), axis(SDL_GAMEPAD_AXIS_LEFTY), axis(SDL_GAMEPAD_AXIS_RIGHTY)};
+        if (g_topBarVisible) {
+            padBack |= held(SDL_GAMEPAD_BUTTON_EAST);
         }
     }
-    const bool padToggle = padChord && !padChordHeld;
-    padChordHeld = padChord || (padChordHeld && padAnyChordKey);
+    const bool padToggle = chord.Update(padChord, padAnyChordKey);
     const bool padClose = padBack && !padBackHeld;
     padBackHeld = padBack;
+    const auto menu = nav.Update(remote, r.click, pads);
+    const bool padChoose = g_topBarVisible && menu.click;  // apart from the remote's click and its release wait
+    if (g_topBarVisible) {
+        // What the menu is being given, for a run log if it ever stops moving.
+        static unsigned logged = 0;
+        if (nav.Held() != logged) {
+            logged = nav.Held();
+            RT_LOGF(RT_TAG_RUNTIME, "settings menu: directions held 0x%X, row step %d\n", logged, menu.step);
+        }
+    }
     const auto frame = buttons.Update(r, g_topBarVisible, InputBindings::InputBlocked(), now, [] {
         return GameMenus::PauseMenuOpen() && !GameMenus::YesNoWaiting();
     }, softwarePlay);
@@ -2645,6 +2654,15 @@ static void DrawTvSettings() {
     VirtualRemote::SetTvRemote(frame.game);
     if (frame.toggle || padToggle) {
         SetTopBarVisible(!g_topBarVisible);
+        for (uint32_t port = 0; g_topBarVisible && port < PAD_MAX_CONTROLLERS; ++port) {
+            const s32 index = PADGetIndexForPort(port);
+            SDL_Gamepad* pad = index >= 0 ? PADGetSDLGamepadForIndex(static_cast<u32>(index)) : nullptr;
+            if (pad != nullptr) {
+                RT_LOGF(RT_TAG_RUNTIME, "settings menu opened; player %u pad has D-pad %d, sticks %d %d\n", port + 1,
+                        SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP),
+                        SDL_GamepadHasAxis(pad, SDL_GAMEPAD_AXIS_LEFTY), SDL_GamepadHasAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+            }
+        }
     } else if (padClose && g_topBarVisible) {
         if (g_phonePairingOpen) {
             ClosePhonePairing();
@@ -2653,22 +2671,19 @@ static void DrawTvSettings() {
         }
     }
     if (!g_topBarVisible) {
-        moved = false;
         if (g_phonePairingOpen) ClosePhonePairing();
         return;
     }
+    const bool choose = frame.choose || padChoose;
     if (g_phonePairingOpen) {
-        if (frame.choose) ClosePhonePairing();
+        if (choose) ClosePhonePairing();
         if (g_phonePairingOpen) {
-            moved = true;  // no row movement while the pairing screen is up
             DrawPhonePairing();
             return;
         }
     }
-    const int direction = r.touchX > 0.55f ? -1 : r.touchX < -0.55f ? 1 : 0;
-    if (direction && !moved && !r.click) row = (row + direction + rowCount) % rowCount;
-    moved = direction != 0;
-    if (frame.choose) {
+    row = (row + menu.step + rowCount) % rowCount;
+    if (choose) {
         switch (row) {
         case 0:
             g_audioMuted = !g_audioMuted;
@@ -2723,7 +2738,7 @@ static void DrawTvSettings() {
     ImGui::Separator();
     ImGui::TextDisabled("Touch up/down and click to select");
     ImGui::TextDisabled("Menu + Play/Pause to close");
-    ImGui::TextDisabled("Controller: D-pad and A, Menu + View or B to close");
+    ImGui::TextDisabled("Controller: D-pad or stick and A, Menu + View or B to close");
     ImGui::End();
 }
 #endif

@@ -125,4 +125,85 @@ int main() {
     assert(tap >= 200 && tap <= 400 && tap % 100 == 0);
     assert(step(false, true, 400) >= 18);  // held on its own
     assert(step(false, false, 300) == 0);
+
+    // The settings menu: opened by Menu + View in either order, let go one by one, then moved.
+    using SiriRemote::MenuPad;
+    for (bool startFirst : {true, false}) {
+        for (bool releaseStartFirst : {true, false}) {
+            SiriRemote::ChordToggle toggle;
+            SiriRemote::MenuNav nav;
+            std::array<MenuPad, SiriRemote::MenuNav::kPads> pads{};
+            const auto feed = [&](bool start, bool back) { return toggle.Update(start && back, start || back); };
+            const auto idle = [&] { assert(nav.Update(0, false, pads).step == 0); };
+            assert(!feed(startFirst, !startFirst));                  // the first button alone
+            idle();
+            assert(feed(true, true));                                // both down: once
+            for (int i = 0; i < 20; ++i) assert(!feed(true, true));
+            assert(!feed(!releaseStartFirst, releaseStartFirst));    // one let go
+            assert(!feed(true, true));                               // and pressed again: nothing
+            assert(!feed(!releaseStartFirst, releaseStartFirst));
+            assert(!feed(false, false));
+            // D-pad and both sticks, each press one row, no repeat while held.
+            auto& p = pads[0];
+            const auto press = [&](auto set, int step) {
+                set();
+                assert(nav.Update(0, false, pads).step == step);
+                idle();
+                p = {};
+                idle();
+            };
+            press([&] { p.up = true; }, -1);
+            press([&] { p.down = true; }, 1);
+            press([&] { p.leftY = -1.0f; }, -1);
+            press([&] { p.leftY = 1.0f; }, 1);
+            press([&] { p.rightY = -1.0f; }, -1);
+            press([&] { p.rightY = 1.0f; }, 1);
+            press([&] { p.rightY = 0.5f; }, 0);  // not far enough
+            assert(!feed(!startFirst, startFirst));
+            assert(feed(true, true));   // and the chord closes it again
+        }
+    }
+    {
+        SiriRemote::MenuNav nav;
+        std::array<MenuPad, SiriRemote::MenuNav::kPads> pads{};
+        // Something held for good (the remote's touch surface, another controller's stick) does not
+        // stop the first controller.
+        for (int i = 0; i < 2; ++i) nav.Update(1, false, pads);
+        pads[0].down = true;
+        assert(nav.Update(1, false, pads).step == 1);
+        pads[0].down = false;
+        pads[1].leftY = -1.0f;
+        for (int i = 0; i < 2; ++i) nav.Update(0, false, pads);
+        pads[0].down = true;
+        assert(nav.Update(0, false, pads).step == 1);
+        pads = {};
+        nav.Update(0, false, pads);
+        // A stick at rest against its own drift still leaves the D-pad working.
+        pads[0].leftY = 0.8f;
+        nav.Update(0, false, pads);
+        pads[0].up = true;
+        assert(nav.Update(0, false, pads).step == -1);
+        pads = {};
+        nav.Update(0, false, pads);
+        // Trembling at the edge is one press.
+        int steps = 0;
+        for (float y : {0.65f, 0.55f, 0.65f, 0.55f, 0.65f}) {
+            pads[0].leftY = y;
+            steps += nav.Update(0, false, pads).step;
+        }
+        assert(steps == 1);
+        // A click on the remote does not move the row under it.
+        pads = {};
+        nav.Update(0, false, pads);
+        assert(nav.Update(-1, true, pads).step == 0);
+        assert(nav.Update(-1, false, pads).step == 0);
+        // A held as the menu opens selects nothing; pressed afresh it selects once.
+        pads[0].a = true;
+        assert(nav.Update(0, false, pads).click);
+        assert(!nav.Update(0, false, pads).click);
+        pads[0].a = false;
+        nav.Update(0, false, pads);
+        pads[0].a = true;
+        assert(nav.Update(0, false, pads).click);
+    }
 }
